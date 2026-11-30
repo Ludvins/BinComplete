@@ -12,7 +12,13 @@ import numpy as np
 from .artifacts import fingerprint, read, save, sha
 from .data import Dataset
 from .engine import ProposalArtifact
-from .prioritization import DEFAULT_PRIORITY_LIMIT, PRIORITY_STRATEGY, PRIORITY_VERSION, proposal_priorities
+from .prioritization import (
+    DEFAULT_PRIORITY_LIMIT,
+    ENSEMBLE_PRIORITY,
+    PRIORITY_STRATEGY,
+    PRIORITY_VERSION,
+    proposal_priorities,
+)
 from .resources import FileLock, ResourceLimits
 
 
@@ -44,8 +50,11 @@ def candidate_table(
     manifests = [(artifact, artifact.manifest) for artifact in artifacts]
     if len({str(artifact.path.resolve()) for artifact in artifacts}) != len(artifacts):
         raise ValueError("Duplicate proposal artifact")
+    strategies = {m.get("priority_strategy", PRIORITY_STRATEGY) for _, m in manifests}
+    if not strategies <= {PRIORITY_STRATEGY, ENSEMBLE_PRIORITY}:
+        raise ValueError("Invalid proposal assessment strategy")
     priority = {
-        "strategy": PRIORITY_STRATEGY,
+        "strategy": next(iter(strategies)) if len(strategies) == 1 else "per_artifact",
         "version": PRIORITY_VERSION,
         "first_tier_limit": priority_limit,
     }
@@ -135,7 +144,11 @@ def candidate_table(
                             reserved_bytes + len(ids) * 768 + len(donor_rows) * 512, "Priority score index"
                         )
                         ranked = proposal_priorities(
-                            proposals, ids[donor_rows], scores, priority_limit=priority_limit
+                            proposals,
+                            ids[donor_rows],
+                            scores,
+                            priority_limit=priority_limit,
+                            strategy=manifest.get("priority_strategy", PRIORITY_STRATEGY),
                         )
                     finally:
                         donor_rows._mmap.close()

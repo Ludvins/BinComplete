@@ -573,7 +573,16 @@ export function proposalDetail(report, item) {
   const evidence = rna(item.quality);
   const columns = [column("Contig ID", (row) => row.id), column("Length", (row) => row.length_bp, (row) => basePairs(row.length_bp)),
     column("Mean depth", (row) => row.mean_depth, (row) => `${num(row.mean_depth)}×`), column("Depth variance", (row) => row.depth_variance, (row) => num(row.depth_variance)),
-    column("Membership score", (row) => row.score, (row) => score(row.score)), column("Donor rank", (row) => row.rank)];
+    column(item.method === "ensemble_v07" ? "Combined rank score" : "Membership score",
+      (row) => row.score, (row) => score(row.score)), column("Donor rank", (row) => row.rank)];
+  if (item.method === "ensemble_v07") {
+    for (const [method, label] of [["kmers", "4-mers"], ["hgb_full_pool", "DNABERT-S"],
+      ["logistic_full_pool", "Logistic"]]) {
+      columns.push(column(label, (row) => row.classifier_ranks?.[method],
+        (row) => row.classifier_ranks?.[method] === undefined ? "—"
+          : `#${row.classifier_ranks[method]} · ${score(row.classifier_scores?.[method])}`));
+    }
+  }
   return el("div", "", pageTitle(item.id, { breadcrumb: link("Proposals", "#proposals"), badge: status(item), subtitle: `${item.recipient} · ${item.method}` }),
     ...hqConflict(item.quality, "Proposal"),
     stats([["Mean added score", score(item.mean_added_score)], ["Min added score", score(item.min_added_score)],

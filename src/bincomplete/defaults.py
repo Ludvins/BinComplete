@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .cache import default_cache
-from .methods import normalize_method, normalize_search_params, normalize_settings, recipe
+from .methods import V07_METHODS, normalize_method, normalize_search_params, normalize_settings, recipe
 from .resources import ResourceLimits
 from .standard import STANDARD_METHODS, standard_settings
 
@@ -55,7 +55,7 @@ def builtin_defaults() -> dict[str, Any]:
     """Return the fixed preset and portable installation defaults."""
     return {
         "schema_version": 1,
-        "preset": "standard_v1",
+        "preset": "ensemble_v07",
         "device": "cpu",
         "encoder_path": str(model_root() / "dnabert_s" / DNABERT_REVISION),
         "cache": str(default_cache()),
@@ -72,7 +72,7 @@ def builtin_defaults() -> dict[str, Any]:
             "precision": "auto",
             "batch_size": 8,
         },
-        "enabled_methods": list(STANDARD_METHODS),
+        "enabled_methods": list(V07_METHODS),
         "methods": {},
     }
 
@@ -94,8 +94,8 @@ def load_defaults(path: str | Path | None = None, *, required: bool = False) -> 
         raise ValueError(f"Unknown global configuration keys; allowed: {sorted(allowed)}")
     if type(raw.get("schema_version", 1)) is not int or raw.get("schema_version", 1) != 1:
         raise ValueError("Global schema_version must be 1")
-    if raw.get("preset", "standard_v1") != "standard_v1":
-        raise ValueError("Unknown preset; choose standard_v1")
+    if raw.get("preset", "ensemble_v07") not in {"standard_v1", "ensemble_v07"}:
+        raise ValueError("Choose preset standard_v1 or ensemble_v07")
     if raw.get("device", "cpu") not in {"cpu", "cuda", "cuda:0"}:
         raise ValueError("Global device must be cpu, cuda or cuda:0")
     for key in ("resources", "search", "retriever", "encoder", "methods"):
@@ -117,6 +117,8 @@ def load_defaults(path: str | Path | None = None, *, required: bool = False) -> 
     if set(raw.get("methods", {})) - set(STANDARD_METHODS):
         raise ValueError("Unknown method in global configuration")
     result = merge(builtin_defaults(), raw)
+    if result["preset"] == "standard_v1" and "enabled_methods" not in raw:
+        result["enabled_methods"] = list(STANDARD_METHODS)
     enabled = result["enabled_methods"]
     if isinstance(enabled, list) and all(isinstance(value, str) for value in enabled):
         enabled = [normalize_method(value) for value in enabled]
@@ -145,7 +147,7 @@ def load_defaults(path: str | Path | None = None, *, required: bool = False) -> 
         if not isinstance(value, dict):
             raise ValueError("Global method overrides must be tables")
     provenance = {
-        "preset": "standard_v1",
+        "preset": result["preset"],
         "path": str(source) if source.exists() else None,
         "sha256": digest,
         "resolved": deepcopy(result),
@@ -175,12 +177,26 @@ def expand_experiment(raw: dict[str, Any], base: Path) -> tuple[dict, dict, dict
         candidate = Path(path).expanduser()
         path = candidate if candidate.is_absolute() else base / candidate
     defaults, provenance = load_defaults(path)
+    explicit_preset = "preset" in result
     preset = result.pop("preset", defaults["preset"])
-    if preset != "standard_v1":
+    if preset not in {"standard_v1", "ensemble_v07"}:
         raise ValueError("Unknown experiment preset")
+    use_ensemble = preset == "ensemble_v07" and (
+        explicit_preset
+        or "ensemble" in result
+        or (
+            "methods" not in result
+            and (defaults["preset"] != preset or set(defaults["enabled_methods"]) == set(V07_METHODS))
+        )
+    )
+    if "ensemble" in result and not use_ensemble:
+        raise ValueError("Ensemble settings require preset ensemble_v07")
+    if use_ensemble:
+        result.setdefault("ensemble", {})
     device = result.pop("device", defaults["device"])
     settings = method_defaults(defaults, device)
     provenance["effective_device"] = device
+    provenance["preset"] = preset
     result["schema_version"] = 1
     result.setdefault("output", "results")
     result.setdefault("training", "sample")
@@ -189,7 +205,14 @@ def expand_experiment(raw: dict[str, Any], base: Path) -> tuple[dict, dict, dict
     result["resources"] = merge(defaults["resources"], result.get("resources", {}))
     if "cache" in defaults:
         result.setdefault("cache", defaults["cache"])
-    selected = result.get("methods", defaults["enabled_methods"])
+    default_methods = (
+        V07_METHODS
+        if use_ensemble
+        else STANDARD_METHODS
+        if preset != defaults["preset"]
+        else defaults["enabled_methods"]
+    )
+    selected = result.get("methods", list(default_methods))
     if not isinstance(selected, list):
         raise ValueError("methods must be a list")
     result["methods"] = [{"method": value} if isinstance(value, str) else value for value in selected]
@@ -210,6 +233,20 @@ def expand_experiment(raw: dict[str, Any], base: Path) -> tuple[dict, dict, dict
         if not isinstance(overrides, dict):
             raise ValueError("Method settings must be an object or a TOML/JSON path")
         overrides = normalize_settings(overrides)
+        if use_ensemble:
+            ensemble = result["ensemble"]
+            if not isinstance(ensemble, dict):
+                raise ValueError("Ensemble settings must be an object")
+            overrides["v07"] = {"gc_feature": ensemble.get("gc_feature", True)}
+            if "fragment_encoder" in ensemble:
+                encoder = ensemble["fragment_encoder"]
+                if not isinstance(encoder, dict) or not isinstance(encoder.get("path"), str):
+                    raise ValueError("Fragment encoder needs a local path and options")
+                encoder_path = Path(encoder["path"]).expanduser()
+                if not encoder_path.is_absolute():
+                    encoder_path = base / encoder_path
+                overrides["v07"]["fragment_encoder"] = encoder | {"path": str(encoder_path.resolve())}
+            entry["settings"] = overrides
         spec = recipe(
             entry["method"],
             ResourceLimits(**result["resources"]),

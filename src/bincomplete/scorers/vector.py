@@ -41,7 +41,10 @@ class FeatureClassifier:
                 continue
             end = start + len(cc)
             arrays["features"][start:end] = context.features.transform(
-                np.array(episode["core"], int), cc, context.store
+                np.array(episode["core"], int),
+                cc,
+                context.store,
+                depth_available=episode.get("depth_available", True),
             ).values
             arrays["labels"][start:end] = labels
             positives, negatives = int(labels.sum()), int(len(labels) - labels.sum())

@@ -15,6 +15,7 @@ from .classifiers import logistic, sklearn_models  # noqa: F401
 from .core import build
 from .data import Dataset
 from .features.composer import FeatureComposer
+from .features.gc import gc_percent
 from .representations.kmers import frequencies
 from .resources import ResourceLimits
 from .retrieval import exact, queries  # noqa: F401
@@ -72,7 +73,7 @@ class Store:
     def protected(self) -> set[str]:
         return {name for members in self.manifest["bins"].values() for name in members}
 
-    def sources(self) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    def sources(self, *, include_single=False) -> tuple[list[dict[str, Any]], dict[str, str]]:
         return (
             [
                 {
@@ -81,7 +82,7 @@ class Store:
                     "members": members,
                 }
                 for name, members in self.manifest["bins"].items()
-                if len(members) >= 2
+                if include_single or len(members) >= 2
             ],
             {
                 self.manifest.get("source_ids", {}).get(name, name): group
@@ -117,6 +118,9 @@ class Context:
         self.cache = DerivedCache(cache_root, limits)
         self._representations: dict[str, Any] = {}
         self._external_maps: list[np.memmap] = []
+        self.fragment_values: dict[str, np.ndarray] = {}
+        self.fragment_masks: dict[str, list] = {}
+        self.fragment_identity: str | None = None
         self._threads = threadpool_limits(limits=limits.threads)
         try:
             self.store = Store(dataset, self.cache, limits)
@@ -208,6 +212,7 @@ class Context:
                 "rows": self.store.row_identity,
                 "name": name,
                 "embedding": embedding if name == "embedding" else None,
+                **({"fragments": self.fragment_identity} if name in self.fragment_values else {}),
             }
         )
 
@@ -237,6 +242,25 @@ class Context:
                 )
                 self._external_maps.extend([matrix, rows])
                 result = RowView(matrix, rows)
+        elif name == "gc":
+            identity = {
+                "kind": "whole_contig_gc_v1",
+                "rows": self.store.row_identity,
+                "implementation": self.code["features/gc.py"],
+            }
+
+            def writer(path: Path) -> None:
+                result = np.lib.format.open_memmap(
+                    path, mode="w+", dtype="float64", shape=(len(self.store.maps["ids"]),)
+                )
+                try:
+                    for row, sequence in enumerate(self.store.sequences(range(len(result)))):
+                        result[row] = gc_percent(sequence)
+                    result.flush()
+                finally:
+                    result._mmap.close()
+
+            result = self.cache.array(identity, writer, expected_bytes=len(self.store.maps["ids"]) * 8)
         elif name == "kmers":
             supplied = self.store.manifest.get("composition_source")
             identity = {
@@ -251,7 +275,7 @@ class Context:
 
             def writer(path: Path) -> None:
                 array = np.lib.format.open_memmap(
-                    path, mode="w+", dtype="float32", shape=(len(self.store.ids), 136)
+                    path, mode="w+", dtype="float32", shape=(len(self.store.maps["ids"]), 136)
                 )
                 try:
                     if supplied is not None:
@@ -265,15 +289,21 @@ class Context:
                             )
                             array[start : start + len(block)] = block / total
                     else:
-                        for row, sequence in enumerate(self.store.sequences(range(len(self.store.ids)))):
+                        for row, sequence in enumerate(
+                            self.store.sequences(range(len(self.store.maps["ids"])))
+                        ):
                             array[row] = frequencies(sequence, 4, True, **identity["preprocessing"])
                     array.flush()
                 finally:
                     array._mmap.close()
 
-            result = self.cache.array(identity, writer, expected_bytes=len(self.store.ids) * 136 * 4)
+            result = self.cache.array(identity, writer, expected_bytes=len(self.store.maps["ids"]) * 136 * 4)
         else:
             raise ValueError(f"Unknown representation: {name}")
+        if name in self.fragment_values:
+            from .pipeline.fragments import JoinedRows
+
+            result = JoinedRows(result, self.fragment_values[name], len(self.store.maps["ids"]))
         self._representations[name] = result
         return result
 
@@ -281,9 +311,10 @@ class Context:
         if len(rows) and (rows.min() < 0 or rows.max() >= len(self.store.ids)):
             raise ValueError("Representation row outside the prepared population")
 
-    def retrieve(self, core: np.ndarray, candidates: np.ndarray):
+    def retrieve(self, core: np.ndarray, candidates: np.ndarray, *, depth_available=True):
+        depth = {} if depth_available else {"depth_available": False}
         return self.components["retriever"].retrieve(
-            core, candidates, self.representation("kmers"), self.store
+            core, candidates, self.representation("kmers"), self.store, **depth
         )
 
     def close(self) -> None:

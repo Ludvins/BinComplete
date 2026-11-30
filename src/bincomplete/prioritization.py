@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 PRIORITY_STRATEGY = "size_balanced_mean"
+ENSEMBLE_PRIORITY = "size_balanced_weakest_donor"
 PRIORITY_VERSION = 1
 DEFAULT_PRIORITY_LIMIT = 40
 
@@ -19,6 +20,7 @@ def proposal_priorities(
     scores: Any,
     *,
     priority_limit: int = DEFAULT_PRIORITY_LIMIT,
+    strategy: str = PRIORITY_STRATEGY,
 ) -> dict[str, dict[str, Any]]:
     """Score and order one artifact/recipient group without removing proposals.
 
@@ -53,6 +55,14 @@ def proposal_priorities(
         raise ValueError("Duplicate scored donor ID")
     if len({(p["recipient"], p["method"]) for p in proposals}) > 1:
         raise ValueError("Priority ranks require one recipient and method artifact")
+    if strategy not in {PRIORITY_STRATEGY, ENSEMBLE_PRIORITY}:
+        raise ValueError("Unknown assessment priority strategy")
+    donor_ranks = (
+        {name: rank for rank, name in enumerate(sorted(lookup, key=lambda n: (-lookup[n], n)), 1)}
+        if strategy == ENSEMBLE_PRIORITY
+        else {}
+    )
+    order_keys: dict[str, tuple[int, int]] = {}
     groups: dict[int, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
     seen: set[str] = set()
     for proposal in proposals:
@@ -66,6 +76,9 @@ def proposal_priorities(
         except KeyError as error:
             raise ValueError(f"Added contig has no saved score: {error.args[0]}") from error
         count = len(added)
+        if donor_ranks:
+            ranks = [donor_ranks[name] for name in added]
+            order_keys[key] = (max(ranks), sum(ranks))
         groups[count].append(
             (
                 key,
@@ -73,12 +86,15 @@ def proposal_priorities(
                     "added_contig_count": count,
                     "mean_added_score": math.fsum(donor_scores) / count,
                     "min_added_score": min(donor_scores),
-                    "priority_strategy": PRIORITY_STRATEGY,
+                    "priority_strategy": strategy,
                 },
             )
         )
     for group in groups.values():
-        group.sort(key=lambda item: (-item[1]["mean_added_score"], item[0]))
+        if strategy == ENSEMBLE_PRIORITY:
+            group.sort(key=lambda item: (*order_keys[item[0]], item[0]))
+        else:
+            group.sort(key=lambda item: (-item[1]["mean_added_score"], item[0]))
         for rank, (_, record) in enumerate(group, 1):
             record["within_size_rank"] = rank
     output: dict[str, dict[str, Any]] = {}

@@ -1,4 +1,5 @@
 export const methods = {
+  ensemble_v07: ["Three-classifier consensus", "Shared full eligible pool", "Combined donor rank"],
   cosine: ["Length-weighted DNABERT-S centroid", "Full eligible pool", "Cosine similarity"],
   kmers: ["Composition and coverage HGB", "Composition shortlist", "Classifier score"],
   dnabert_s: ["DNABERT-S, composition and coverage HGB", "Composition shortlist", "Classifier score"],
@@ -40,6 +41,15 @@ function quality(value) {
       && value.hq_conflicts.every(text) && value.reported_hq_status === "pass" && value.hq_status === "unknown"));
 }
 
+function classifierEvidence(donor) {
+  const { classifier_scores: scores, classifier_ranks: ranks } = donor;
+  if (scores === undefined && ranks === undefined) return true;
+  const classifiers = ["kmers", "hgb_full_pool", "logistic_full_pool"];
+  return record(scores) && record(ranks)
+    && Object.keys(scores).length === classifiers.length && Object.keys(ranks).length === classifiers.length
+    && classifiers.every((method) => finite(scores[method]) && finite(ranks[method]) && ranks[method] >= 1);
+}
+
 function proposal(row) {
   return record(row) && [row.id, row.method, row.artifact_id].every(text)
     && [row.mean_added_score, row.min_added_score].every(finite)
@@ -48,7 +58,7 @@ function proposal(row) {
     && (row.exported === null || bool(row.exported))
     && (row.donors === undefined || (Array.isArray(row.donors) && row.donors.every((donor) => record(donor)
       && text(donor.id) && count(donor.length_bp) && count(donor.rank) && finite(donor.mean_depth)
-      && number(donor.depth_variance) && finite(donor.score))));
+      && number(donor.depth_variance) && finite(donor.score) && classifierEvidence(donor))));
 }
 
 function bin(row) {

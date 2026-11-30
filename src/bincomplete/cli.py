@@ -346,10 +346,13 @@ def _main(argv: list[str] | None = None) -> int:
             view = {"configuration": values, "provenance": provenance}
             if args.resolved:
                 from .core import build
-                from .methods import recipe
+                from .methods import V07_METHODS, recipe
 
                 limits = ResourceLimits(**values["resources"])
                 settings = method_defaults(values)
+                if values["preset"] == "ensemble_v07" and set(values["enabled_methods"]) == set(V07_METHODS):
+                    for method in V07_METHODS:
+                        settings[method]["v07"] = {"gc_feature": True}
                 view["method_recipes"] = {
                     method: recipe(method, limits, settings[method]) for method in values["enabled_methods"]
                 }

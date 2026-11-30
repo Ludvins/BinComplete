@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.0b1 (development)
+
+- Use a shared full-pool ensemble of three classifiers for new default experiments.
+- Add a whole-contig GC difference feature and an independently configurable GC eligibility margin.
+- Train on intact one-contig cores and on artificial fragments with explicitly masked depth features.
+- Rank one proposal queue per bin by the weakest donor within each addition size, interleaving sizes.
+- Show model-level donor scores and ranks in the Inspector.
+
 ## Unreleased
 
 - Add `bincomplete assess` for resumable greedy and full assessment with CheckM2,

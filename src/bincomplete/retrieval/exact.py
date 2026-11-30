@@ -38,20 +38,20 @@ class ExactDistance:
         self.min_length, self.max_length_fraction = min_length, max_length_fraction
         self.coverage_fold, self.chunk_size = coverage_fold, chunk_size
 
-    def eligible(self, core, candidates, store):
+    def eligible(self, core, candidates, store, *, depth_available=True):
         core, candidates = np.asarray(core, int), np.asarray(candidates, int)
         good = (store.lengths[candidates] >= self.min_length) & (
             store.lengths[candidates] <= self.max_length_fraction * store.lengths[core].sum()
         )
         good &= ~np.isin(candidates, core)
-        if self.coverage_fold is not None:
+        if self.coverage_fold is not None and depth_available:
             coverage = store.array("coverage")
             logs = np.log(coverage[core] + 0.1)
             centre = float(np.average(logs, weights=store.lengths[core]))
             good &= np.abs(np.log(coverage[candidates] + 0.1) - centre) <= np.log(self.coverage_fold)
         return candidates[good]
 
-    def retrieve(self, core, candidates, values, store):
+    def retrieve(self, core, candidates, values, store, *, depth_available=True):
         core, candidates = np.asarray(core, int), np.asarray(candidates, int)
         if not len(core) or len(set(candidates)) != len(candidates):
             raise ValueError("Invalid retrieval core or duplicate candidates")
@@ -59,7 +59,9 @@ class ExactDistance:
         best = np.array([], dtype=np.int64)
         costs = np.array([], float)
         for a in range(0, len(candidates), self.chunk_size):
-            cc = self.eligible(core, candidates[a : a + self.chunk_size], store)
+            cc = self.eligible(
+                core, candidates[a : a + self.chunk_size], store, depth_available=depth_available
+            )
             if not len(cc):
                 continue
             dd = distance(values[cc], centre, self.metric)

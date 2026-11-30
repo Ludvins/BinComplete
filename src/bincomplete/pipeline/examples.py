@@ -3,6 +3,7 @@
 import json
 from collections import Counter
 from dataclasses import dataclass
+from itertools import chain
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,7 +11,7 @@ import numpy as np
 from ..artifacts import fingerprint, read, save, sha
 from ..config.references import references
 from ..core import Episode, build
-from ..masking import source_rng
+from ..masking import Mask, source_rng
 
 
 @dataclass
@@ -30,7 +31,8 @@ def examples(context, sources, groups, evaluation=False):
         gid = record["genome_id"]
         members = bins[gid]
         negative_bins = [rows for other, rows in bins.items() if groups[other] != groups[gid]]
-        if len(members) < 2 or not negative_bins:
+        cuts = getattr(context, "fragment_masks", {}).get(gid, ())
+        if (len(members) < 2 and not cuts) or not negative_bins:
             continue
         negatives = np.unique(np.concatenate(negative_bins))
         validation = context.recipe.get("validation", {})
@@ -39,20 +41,29 @@ def examples(context, sources, groups, evaluation=False):
             if evaluation and validation.get("masker")
             else context.components["masker"]
         )
-        generated = masker.generate(members, store.lengths, source_rng(seed, "mask:" + gid))
-        for number, mask in enumerate(generated):
+        generated = []
+        if len(members) >= 2:
+            masks = masker.generate(members, store.lengths, source_rng(seed, "mask:" + gid))
+            if "v07" in context.recipe:
+                masks = list(masks)
+                if not any(len(mask.core) == 1 and not mask.absent for mask in masks):
+                    index = int(source_rng(seed, f"single-core:{gid}").integers(len(members)))
+                    masks.append(Mask(members[index : index + 1], np.delete(members, index)))
+            generated = masks
+        for number, mask in enumerate(chain(generated, cuts)):
+            has_depth = mask.depth_available
             if (
                 not len(mask.core)
                 or not len(mask.hidden)
                 or len(set(mask.core)) != len(mask.core)
                 or len(set(mask.hidden)) != len(mask.hidden)
                 or set(mask.core) & set(mask.hidden)
-                or set(mask.core) | set(mask.hidden) != set(members)
+                or (has_depth and set(mask.core) | set(mask.hidden) != set(members))
             ):
                 raise ValueError(
                     "Masker must partition only its source members into disjoint nonempty core/hidden sets"
                 )
-            episode = Episode(gid, groups[gid], mask.core, mask.hidden, mask.absent)
+            episode = Episode(gid, groups[gid], mask.core, mask.hidden, mask.absent, has_depth)
             truth = np.array([], int) if mask.absent else mask.hidden
             sc = SimpleNamespace(negatives=negatives, store=store, context=context)
             positive = (
@@ -73,13 +84,20 @@ def examples(context, sources, groups, evaluation=False):
                 if evaluation
                 else context.recipe["training"].get("candidate_policy", "retrieved")
             ) == "all_known"
-            retrieved = universe if all_known else context.retrieve(mask.core, universe).indices
+            depth = {} if has_depth else {"depth_available": False}
+            retrieved = universe if all_known else context.retrieve(mask.core, universe, **depth).indices
             if evaluation:
                 candidates = retrieved
             else:
-                sc.retrieved = retrieved
+                sc.retrieved = (
+                    context.retrieve(mask.core, negatives, **depth).indices
+                    if "v07" in context.recipe
+                    and all_known
+                    and getattr(context.components["negative_sampler"], "needs_retrieval", True)
+                    else retrieved
+                )
                 sc.eligible_negatives = (
-                    context.components["retriever"].eligible(mask.core, negatives, store)
+                    context.components["retriever"].eligible(mask.core, negatives, store, **depth)
                     if getattr(context.components["negative_sampler"], "needs_eligibility", True)
                     else negatives
                 )
@@ -95,6 +113,8 @@ def examples(context, sources, groups, evaluation=False):
                 candidates = np.unique(np.r_[positive[np.isin(positive, retrieved)], negative])
             candidates = candidates[np.argsort(store.ids[candidates], kind="stable")]
             labels = np.isin(candidates, positive).astype(np.uint8)
+            if not has_depth and (not labels.any() or labels.all()):
+                continue
             yield Example(episode, candidates, labels, len(truth), int(np.isin(truth, candidates).sum()))
 
 
@@ -136,6 +156,7 @@ def example_artifact(context, sources, groups, evaluation=False):
         if depends_on_retrieval
         else None,
         evaluation=evaluation,
+        **({"v07": spec["v07"], "fragment_identity": context.fragment_identity} if "v07" in spec else {}),
         positive_sampler=None if evaluation else spec["positive_sampler"],
         negative_sampler=None if evaluation else spec["negative_sampler"],
         negative_representations={
@@ -165,7 +186,7 @@ def example_artifact(context, sources, groups, evaluation=False):
         return destination, proof
     folder.mkdir(parents=True, exist_ok=True)
     temporary = folder / "examples.partial.jsonl"
-    count = positives = episodes = 0
+    count = positives = episodes = cut_episodes = 0
     mass = Counter()
     sources_seen = set()
     with temporary.open("w", encoding="utf-8") as stream:
@@ -182,6 +203,7 @@ def example_artifact(context, sources, groups, evaluation=False):
                 labels=labels.tolist(),
                 hidden_total=example.hidden_total,
                 hidden_retrieved=example.hidden_retrieved,
+                **({"depth_available": ep.depth_available} if "v07" in spec else {}),
             )
             stream.write(json.dumps(record, separators=(",", ":")) + "\n")
             npos = int(labels.sum())
@@ -190,6 +212,7 @@ def example_artifact(context, sources, groups, evaluation=False):
             count += len(labels)
             positives += npos
             episodes += 1
+            cut_episodes += int(not ep.depth_available)
             if len(labels):
                 sources_seen.add(ep.source)
             if not evaluation and count > spec["training"]["max_training_rows"]:
@@ -209,6 +232,7 @@ def example_artifact(context, sources, groups, evaluation=False):
         episodes=episodes,
         sources=len(sources_seen),
         source_mass=dict(mass),
+        **({"cut_training_episodes": cut_episodes} if "v07" in spec else {}),
     )
     save(marker, proof)
     return destination, proof

@@ -28,7 +28,7 @@ lexically from its `source_proposals` object, as the assessment does.
 | Proposals, rankings and final selections | Candidate inventory and its receipt, proposal artifacts, exact approval list and reconciliation artifact. Include the final export receipt to show export status. |
 | CheckM2 before and after, including evaluated alternatives | Assessment outputs for originals and evaluated proposals with their export maps. Include completeness model, assembly statistics and other fields when present in the saved output. |
 | HQ and RNA transitions | The run's declared HQ policy and any externally supplied verdicts, plus original and proposal rRNA calls and tRNA amino acid type counts. |
-| Added contig evidence | Enable `contig_evidence` and keep the prepared assembly accessible. Supply saved per-contig RNA features for the annotation panel. |
+| Added contig evidence | Keep the prepared assembly accessible for the default GC and depth plots. Supply saved per-contig RNA features for the annotation panel. |
 | Sequence viewer | Open the matching local uncompressed FASTA in the browser after loading the report. |
 
 Save the following example as `report.json` and adjust its paths. Input paths
@@ -130,11 +130,12 @@ HQ transition as unresolved until the evidence is reconciled.
 
 ## Include added contig evidence
 
-Add `"contig_evidence": {}` to the report configuration to include a GC and
-mean-depth plot on each modified bin page. The exporter uses the prepared
+The report includes a GC and mean-depth plot on each modified bin page by
+default. The exporter uses the prepared
 assembly and saved coverage. GC is calculated over A, C, G, and T bases.
 The original-bin points include length, GC and depth. The added-contig
-records also include the sequence digest used to verify a local FASTA.
+records also include the sequence digest used to verify a local FASTA. Set
+`"contig_evidence": false` for a metadata-only export if the assembly is unavailable.
 
 To show saved RNA features, add the following fields to the report
 configuration and supply the source information.

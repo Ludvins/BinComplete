@@ -113,7 +113,26 @@ def fit(
         context = Context(dataset, spec, root, cache, limits)
         try:
             compatibility = context.compatibility()
+            sources, groups = context.store.sources(include_single="v07" in spec)
+            validation = []
+            encoder = None
+            if "v07" in spec:
+                from .pipeline.fragments import fragment_encoder, split_sources
+
+                sources, validation = split_sources(sources, groups, spec["seed"])
+                all_sources = sources + validation
+                if any(len(source["members"]) == 1 for source in all_sources):
+                    encoder = fragment_encoder(context)
+                if method != "kmers" and encoder is None:
+                    if not any(len(source["members"]) >= 2 for source in all_sources):
+                        raise ValueError("Configure a compatible fragment encoder for single-contig training")
+                    if not any(len(source["members"]) >= 2 for source in sources):
+                        sources, validation = all_sources, []
             runtime = {p: version(p) for p in ("numpy", "scipy", "scikit-learn", "joblib")}
+            if encoder is not None:
+                from .pipeline.fragments import fragment_runtime
+
+                runtime["fragment_encoder"] = fragment_runtime(encoder["execution"]["device"])
             if method == "single":
                 from .numerical import torch_execution
 
@@ -124,20 +143,51 @@ def fit(
                     "dataset": context.store.manifest["identity"],
                     "recipe": spec,
                     "compatibility": compatibility,
+                    **({"fragment_encoder": encoder} if "v07" in spec else {}),
                     "runtime": runtime,
                     "implementation": context.code,
                 }
             )
             if not _new_or_same(root, identity):
                 return ModelArtifact(root)
-            sources, groups = context.store.sources()
             if method != "cosine" and len({groups[r["genome_id"]] for r in sources}) < 2:
-                raise ValueError("Training requires multi-contig sources from at least two unrelated groups")
+                raise ValueError("Training requires sources from at least two unrelated groups")
+            fragments = None
+            if "v07" in spec:
+                from .pipeline.fragments import prepare_fragments
+
+                fragments = prepare_fragments(context, sources + validation, encoder)
             scorer = context.components["scorer"]
             stats = {"rows": 0, "episodes": 0}
             if method != "cosine":
                 example_path, stats = example_artifact(context, sources, groups)
                 scorer.fit(context, example_path, stats, root, sources, groups)
+                if fragments is not None:
+                    from .pipeline.examples import examples
+
+                    positives = recovered = 0
+                    for sample in examples(context, validation, groups):
+                        if not sample.labels.any() or sample.labels.all():
+                            continue
+                        features = context.features.transform(
+                            sample.episode.core,
+                            sample.candidates,
+                            context.store,
+                            depth_available=sample.episode.depth_available,
+                        ).values
+                        values = scorer.classifier.predict_scores(features)
+                        order = np.lexsort((context.store.ids[sample.candidates], -values))
+                        positives += int(sample.labels.sum())
+                        recovered += int(sample.labels[order[:5]].sum())
+                    stats = stats | {
+                        "fragments": fragments,
+                        "validation": {
+                            "groups": sorted({groups[source["genome_id"]] for source in validation}),
+                            "sampled_positives": positives,
+                            "sampled_recall_at_5": recovered / positives if positives else None,
+                        },
+                    }
+                    (root / "training-fragments.fasta").unlink(missing_ok=True)
                 # These matrices are rebuildable fit scratch, not the trained model.
                 for name in ("features.npy", "labels.npy", "weights.npy"):
                     (root / name).unlink(missing_ok=True)
@@ -163,6 +213,7 @@ def fit(
                 "method": method,
                 "recipe": spec,
                 "compatibility": compatibility,
+                **({"fragment_encoder": encoder} if encoder is not None else {}),
                 "runtime": runtime,
                 "implementation": context.code,
                 "training_dataset": str(dataset.path.resolve()),
@@ -214,6 +265,20 @@ def _overlap(model: dict[str, Any], context: Context, recipients: list[str]) -> 
     }
 
 
+def eligibility_settings(spec: dict[str, Any]) -> dict[str, Any]:
+    """Parameters that determine the common full-pool eligibility."""
+    params = spec["retriever"]["params"]
+    return {key: params[key] for key in ("min_length", "max_length_fraction", "coverage_fold")}
+
+
+def filter_by_gc(core: np.ndarray, candidates: np.ndarray, context: Context, limit: float) -> np.ndarray:
+    from .features.gc import gc_difference
+
+    delta = gc_difference(core, candidates, context.representation("gc"), context.store.lengths)
+    # Keep unknown GC eligible and allow numerical roundoff exactly at the boundary.
+    return candidates[(delta <= limit + 1e-12) | np.isnan(delta)]
+
+
 def propose(
     model: ModelArtifact,
     dataset: Dataset,
@@ -222,6 +287,9 @@ def propose(
     recipients: list[str] | None = None,
     limits: ResourceLimits | None = None,
     cache: str | Path | None = None,
+    _ranking_only: bool = False,
+    _shared_ranking: ProposalArtifact | None = None,
+    _gc_max_delta_pp: float | None = None,
 ) -> ProposalArtifact:
     """Rank donors and save membership proposals without invoking evaluation tools.
 
@@ -266,11 +334,33 @@ def propose(
                 context.store.manifest["bins"]
             ):
                 raise ValueError("Recipients must be unique supplied bin IDs")
+            shared = _shared_ranking.manifest if _shared_ranking is not None else None
+            if (_ranking_only or shared is not None or _gc_max_delta_pp is not None) and "v07" not in spec:
+                raise ValueError("Shared ranking requires a v0.7 classifier")
+            if shared is not None and (
+                not shared.get("ranking_only")
+                or shared["dataset_identity"] != context.store.manifest["identity"]
+                or set(shared["coverage"]) != set(selected)
+                or shared["gc_max_delta_pp"] != _gc_max_delta_pp
+                or shared["eligibility"] != eligibility_settings(spec)
+            ):
+                raise ValueError("Shared donor pool is incompatible with the classifier")
             identity = fingerprint(
                 {
                     "model": sha(model.path / "model.json"),
                     "dataset": context.store.manifest["identity"],
                     "recipients": selected,
+                    **(
+                        {
+                            "ranking_only": _ranking_only,
+                            "gc_max_delta_pp": _gc_max_delta_pp,
+                            "shared": sha(_shared_ranking.path / "complete.json")
+                            if _shared_ranking
+                            else None,
+                        }
+                        if "v07" in spec
+                        else {}
+                    ),
                     "implementation": context.code,
                 }
             )
@@ -288,7 +378,12 @@ def propose(
                         len(core) * 136 * 64 + limits.chunk_size * 136 * 128, "Feature and scoring buffers"
                     )
                     queries = None
-                    if spec["method"] == "single":
+                    if shared is not None and _shared_ranking is not None:
+                        candidates = np.load(
+                            _shared_ranking.path / shared["coverage"][name]["ranking"] / "rows.npy",
+                            allow_pickle=False,
+                        )
+                    elif spec["method"] == "single":
                         import torch
 
                         old_threads = torch.get_num_threads()
@@ -322,6 +417,13 @@ def propose(
                             queries = scorer.predict_queries(core, context)
                     else:
                         candidates = context.retrieve(core, pool).indices
+                    before_gc = (
+                        shared["coverage"][name]["eligible_before_gc"]
+                        if shared is not None
+                        else len(candidates)
+                    )
+                    if shared is None and _gc_max_delta_pp is not None:
+                        candidates = filter_by_gc(core, candidates, context, _gc_max_delta_pp)
                     folder = root / "rankings" / fingerprint(name)
                     folder.mkdir(parents=True, exist_ok=True)
                     np.save(folder / "rows.npy", candidates)
@@ -355,6 +457,8 @@ def propose(
                                 if values.shape != (len(block),) or not np.isfinite(values).all():
                                     raise ValueError("Scorer violated its finite-vector contract")
                                 scores[start : start + len(block)] = values
+                                if _ranking_only:
+                                    continue
                                 joined, costs = np.r_[best, block], np.r_[best_scores, values]
                                 retained = max(20, context.components["search"].fallback_singletons)
                                 limits.require(
@@ -366,7 +470,11 @@ def propose(
                     finally:
                         scores._mmap.close()
                     emitted = 0
-                    for proposal in context.components["search"].propose(core, best, context.store):
+                    for proposal in (
+                        ()
+                        if _ranking_only
+                        else context.components["search"].propose(core, best, context.store)
+                    ):
                         members = sorted(str(context.store.ids[i]) for i in proposal.pop("indices"))
                         proposal["added"] = sorted(str(context.store.ids[i]) for i in proposal["added"])
                         proposal.update(
@@ -383,6 +491,7 @@ def propose(
                         emitted += 1
                     counts[name] = {
                         "scored": len(candidates),
+                        **({"eligible_before_gc": before_gc} if "v07" in spec else {}),
                         "proposals": emitted,
                         "ranking": folder.relative_to(root).as_posix(),
                     }
@@ -405,6 +514,15 @@ def propose(
                     "overlap": overlap,
                     "implementation": context.code,
                     "verdicts": "external tools only",
+                    **(
+                        {
+                            "ranking_only": _ranking_only,
+                            "gc_max_delta_pp": _gc_max_delta_pp,
+                            "eligibility": eligibility_settings(spec),
+                        }
+                        if "v07" in spec
+                        else {}
+                    ),
                 },
             )
             context.status("complete", proposal_count=proposals)

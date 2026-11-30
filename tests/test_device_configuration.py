@@ -28,7 +28,14 @@ def test_compact_recipe_accepts_every_advertised_device(tmp_path, dataset, monke
     global_path = write_defaults(tmp_path / "shared.toml", device=device)
     monkeypatch.setenv("BINCOMPLETE_CONFIG", str(global_path))
     config = tmp_path / "experiment.json"
-    save(config, {"schema_version": 2, "datasets": {"sample": {"prepared": str(dataset.path)}}})
+    save(
+        config,
+        {
+            "schema_version": 2,
+            "preset": "standard_v1",
+            "datasets": {"sample": {"prepared": str(dataset.path)}},
+        },
+    )
     plan = load_plan(config).document
     assert len(plan["methods"]) == 6
     attention = next(row for row in plan["methods"] if row["method"] == "single")

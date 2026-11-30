@@ -9,6 +9,7 @@ class Mask:
     core: np.ndarray
     hidden: np.ndarray
     absent: bool = False
+    depth_available: bool = True
 
 
 def source_rng(seed, source_id):

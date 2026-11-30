@@ -12,7 +12,7 @@ from .resources import ResourceLimits
 from .experiments import ExperimentArtifact, run_experiment
 from .inventory import candidate_table
 
-__version__ = "0.6.9b2"
+__version__ = "0.7.0b1"
 __all__ = [
     "Dataset",
     "ModelArtifact",

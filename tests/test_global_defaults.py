@@ -51,16 +51,20 @@ def test_write_global_toml_and_show(tmp_path, monkeypatch, capsys):
     assert proof["sha256"] and proof["path"] == str(path)
     assert main(["config", "show", "--resolved"]) == 0
     view = json.loads(capsys.readouterr().out)
-    assert len(view["method_recipes"]) == 6
-    assert view["method_recipes"]["single"]["scorer"]["params"]["device"] == "cuda"
+    assert set(view["method_recipes"]) == {"kmers", "hgb_full_pool", "logistic_full_pool"}
+    assert all(
+        row["pool_policy"] == "full" and "gc" in row["features"] for row in view["method_recipes"].values()
+    )
     with pytest.raises(FileExistsError):
         write_defaults()
 
 
-def test_compact_inherits_all_six_and_global_overrides(tmp_path, dataset, monkeypatch):
+def test_compact_ensemble_and_global_overrides(tmp_path, dataset, monkeypatch):
     config, global_path = configuration(tmp_path, dataset, monkeypatch)
     original = load_plan(config).document
-    assert len(original["methods"]) == 6
+    assert [row["method"] for row in original["methods"]] == ["kmers", "hgb_full_pool", "logistic_full_pool"]
+    assert original["ensemble"] == {"gc_feature": True, "gc_filter": True, "gc_max_delta_pp": 5.0}
+    assert all(row["recipe"]["pool_policy"] == "full" for row in original["methods"])
     assert all(row["recipe"]["search"]["params"]["max_checks"] == 128 for row in original["methods"])
     global_value = read(global_path)
     global_value.update(
@@ -79,6 +83,19 @@ def test_compact_inherits_all_six_and_global_overrides(tmp_path, dataset, monkey
     assert updated["methods"][0]["recipe"]["classifier"]["params"]["max_iter"] == 250
     assert updated["methods"][0]["recipe"]["search"]["params"]["max_checks"] == 256
     assert updated["defaults"]["sha256"] != original["defaults"]["sha256"]
+
+    value["preset"] = "ensemble_v07"
+    value["methods"] = ["logistic_full_pool", "hgb_full_pool", "kmers"]
+    save(config, value)
+    assert [row["method"] for row in load_plan(config).document["methods"]] == [
+        "kmers",
+        "hgb_full_pool",
+        "logistic_full_pool",
+    ]
+    value["methods"].append("cosine")
+    save(config, value)
+    with pytest.raises(ValueError, match="v0.7 classifier settings"):
+        load_plan(config)
 
 
 def test_global_relative_paths_and_explicit_file_precedence(tmp_path, dataset, monkeypatch):

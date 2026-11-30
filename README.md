@@ -53,7 +53,7 @@ bincomplete --help
 bincomplete demo --output demo-run
 ```
 
-The command above installs the dependencies for the standard six methods. For a
+The command above installs the dependencies for the default three-classifier ensemble and legacy profiles. For a
 composition-only installation use `python -m pip install -c requirements.txt .`.
 Optional dependencies can also be installed separately:
 
@@ -122,8 +122,8 @@ bincomplete experiment --config runs/sampleA/experiment.json
 ```
 
 The editable global file contains device/resources, encoder options, candidate
-retrieval and search depth, and per-method hyperparameters. The `standard_v1`
-preset supplies the six methods, including logistic regression, with the verified
+retrieval and search depth, and per-method hyperparameters. The [v0.7 ensemble](docs/v07_replay.md) is the default for compact experiments. The `standard_v1`
+preset supplies the six legacy methods, including logistic regression, with the verified
 uniform 128-proposal search. On machines without weights, the explicit command
 `bincomplete models install dnabert_s` installs a pinned official checkpoint.
 Runs never download models automatically. Use `--device cpu` for a CPU variant.

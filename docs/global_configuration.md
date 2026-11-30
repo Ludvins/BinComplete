@@ -68,7 +68,7 @@ declaration and `README.txt`; the run creates its `results/` subdirectory. It
 inherits enabled methods, encoder options, shared cache and method settings. It
 does not download anything. Methods execute sequentially; embeddings are computed
 once per dataset or reused from an exact compatible cache. Five models fit from
-original memberships when all six methods are enabled; cosine is analytic.
+original memberships. The [v0.7 ensemble](v07_replay.md) is the compact default. In legacy runs, cosine is analytic.
 If no recipient list is supplied, proposals cover all supplied bins.
 Add `init --recipients incomplete_bins.txt` for
 a fixed subset. No quality table is used as training supervision.
@@ -178,7 +178,7 @@ Measured **coverage depth is input data** for each dataset. `coverage_fold` is a
 candidate eligibility setting; it does not replace observed coverage means or
 variances.
 
-Resolution order is: built-in `standard_v1` preset, shared global settings,
+Settings resolve from the built-in preset, shared global settings,
 global per-method settings, then explicit per-experiment method settings. A
 compact experiment may override resource limits or its device. Every run saves
 the fully resolved recipes, global file hash, inputs and source identities.

@@ -1,11 +1,11 @@
 # Copy this file or run bincomplete config init to create host-specific paths.
 # This file is shared across schema-2 dataset experiments.
 schema_version = 1
-preset = "standard_v1"
+preset = "ensemble_v07"
 device = "cpu"
 encoder_path = "/path/to/dnabert_s"
 cache = "~/.cache/bincomplete"
-enabled_methods = ["cosine", "kmers", "dnabert_s", "single", "hgb_full_pool", "logistic_full_pool"]
+enabled_methods = ["kmers", "hgb_full_pool", "logistic_full_pool"]
 
 [resources]
 threads = 2

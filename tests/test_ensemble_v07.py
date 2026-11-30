@@ -140,18 +140,10 @@ def test_default_ensemble_fit_cuts_through_assessment_and_inspector(
     )
     encoder_asset = tmp_path / "synthetic-encoder.bin"
     encoder_asset.write_bytes(b"original weights")
+    assert "provider" not in prepared.manifest["embedding"]
     monkeypatch.setattr(
-        "bincomplete.pipeline.fragments.fragment_encoder",
-        lambda context: (
-            {
-                "space": embed["space"],
-                "provider": "synthetic",
-                "execution": {"device": "cpu"},
-                "model_files": {str(encoder_asset): sha(encoder_asset)},
-            }
-            if context.recipe["method"] != "kmers"
-            else None
-        ),
+        "bincomplete.representations.dna.local_contract",
+        lambda path, options: (embed["space"], {str(encoder_asset): sha(encoder_asset)}),
     )
     numerical = {"runtime": "original"}
     monkeypatch.setattr("bincomplete.pipeline.fragments.fragment_runtime", lambda _: numerical)
@@ -188,6 +180,7 @@ def test_default_ensemble_fit_cuts_through_assessment_and_inspector(
             "global_config": str(global_config),
             "output": "experiment-v07",
             "datasets": {"sample": {"prepared": str(prepared.path)}},
+            "ensemble": {"fragment_encoder": {"path": str(tmp_path), "options": {}}},
             "recipients": ["b0", "b1"],
             "on_error": "continue",
         },

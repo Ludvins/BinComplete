@@ -95,7 +95,7 @@ def fragment_encoder(context):
     from ..representations.dna import local_contract
 
     stored = context.store.manifest["embedding"]
-    if stored["provider"] == "frozen_local":
+    if stored.get("provider") == "frozen_local":
         return stored
     configured = context.recipe["v07"].get("fragment_encoder")
     if configured is None:

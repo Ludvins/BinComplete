@@ -127,6 +127,8 @@ def prepare_fragments(context, sources, encoder):
         (source["genome_id"], source["members"][0]) for source in sources if len(source["members"]) == 1
     ]
     stats = {"single_contig_sources": len(by_source), "cut_examples": 0}
+    if not context.recipe["v07"].get("synthetic_cuts", True):
+        return stats
     if context.recipe["method"] != "kmers" and encoder is None:
         stats["skipped_without_fragment_encoder"] = len(by_source)
         return stats

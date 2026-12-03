@@ -30,9 +30,9 @@ override is relative to the current working directory.
 
 Schema 1 explicitly selects methods, settings, training/evaluation datasets,
 optional recipients and the common resource policy; it ignores ambient globals.
-Schema 2 inherits shared settings and the enabled global methods when omitted.
-Set the preset to `standard_v1` to reproduce the legacy six-method run. Its input/output paths are explicit, but its
-method settings are not self-contained.
+Schema 2 inherits shared settings when omitted. Set the preset to
+`standard_v1` to use the legacy six-method run. Compact configurations keep
+input and output paths explicit and resolve their method settings at runtime.
 All resolved method settings and the input/configuration/code identities are
 frozen in `experiment.json` and the individual model artifacts.
 

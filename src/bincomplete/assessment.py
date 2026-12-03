@@ -50,15 +50,21 @@ def _pause_signal() -> Iterator[tuple[threading.Event, threading.Event]]:
 def _make_import(source: Path, evidence: dict[str, Any]) -> dict[str, Any]:
     with FileLock(source.with_name(source.name + ".assess.lock"), blocking=False):
         contract = read(source / "contract.json")
-        if contract["mode"] != "greedy" or contract["evidence"] != evidence:
+        mode = contract["mode"]
+        if (
+            mode not in {"greedy", "full"}
+            or contract["reuse_from"] is not None
+            or contract["evidence"] != evidence
+        ):
             raise ValueError(
-                "Reuse requires a greedy assessment with the same experiment and evaluator identity"
+                "Reuse requires a standalone assessment with the same experiment and evaluator identity"
             )
         baseline_marker = source / "baseline" / "complete.json"
         if not baseline_marker.is_file():
             raise ValueError("The source assessment baseline is incomplete")
         baselines = {f"baseline/{name}": digest for name, digest in read(baseline_marker).items()}
-        candidates = sorted((source / "batches").glob("round-*/batch-*/complete.json"))
+        pattern = "round-*/batch-*/complete.json" if mode == "greedy" else "batch-*/complete.json"
+        candidates = sorted((source / "batches").glob(pattern))
         return {
             "source": str(source),
             "contract_sha256": sha(source / "contract.json"),
@@ -126,6 +132,8 @@ def _execute(
     source: Path | None,
     evidence: dict[str, Any],
     paused: threading.Event,
+    *,
+    top_per_bin: int | None = None,
 ) -> Path:
     identity = fingerprint(evidence)
     summary_path = root / "summary.json"
@@ -157,6 +165,7 @@ def _execute(
                 "state": status,
                 "phase": "baseline",
                 "mode": mode,
+                **({"top_per_bin": top_per_bin} if top_per_bin is not None else {}),
                 "baseline_bins_checked": len(baseline),
                 "original_bins": len(catalog.originals),
                 "last_published_selection": previous_selection,
@@ -188,10 +197,10 @@ def _execute(
                 {folder.name: sha(folder / "complete.json") for folder in folders},
             )
         write_baseline(root, baseline)
-        state = Assessment(catalog, baseline)
+        state = Assessment(catalog, baseline, top_per_bin=top_per_bin)
         for manifest, results, context in imports:
-            state.add(manifest, results, context, True)
-        batches = len(imports)
+            if state.add(manifest, results, context, True):
+                batches += 1
 
         def check_batch(folder: Path, keys: list[str]) -> None:
             nonlocal batches, active_batch
@@ -227,7 +236,7 @@ def _execute(
                 replaying = False
             check_batch(folder, keys)
 
-        reason = "catalog_exhausted"
+        reason = "top_per_bin_complete" if top_per_bin is not None else "catalog_exhausted"
         if max_rounds is not None:
             while keys := state.next_round():
                 if rounds == max_rounds:
@@ -280,6 +289,7 @@ def assess(
     *,
     mode: str,
     max_rounds: int | None = None,
+    top_per_bin: int | None = None,
     reuse_from: Path | None = None,
     memory_gib: float = 4.0,
 ) -> Path:
@@ -290,6 +300,8 @@ def assess(
         raise ValueError("Greedy assessment requires a positive --max-rounds")
     if (mode == "greedy" and reuse_from is not None) or (mode == "full" and max_rounds is not None):
         raise ValueError("Use --reuse-from with full mode and --max-rounds with greedy mode")
+    if top_per_bin is not None and (mode != "full" or type(top_per_bin) is not int or top_per_bin < 1):
+        raise ValueError("--top-per-bin requires full mode and a positive integer")
     experiment, output = experiment.resolve(), output.resolve()
     source = reuse_from.resolve() if reuse_from is not None else None
     for original in (experiment, source):
@@ -335,10 +347,12 @@ def assess(
                 for name in ("export.py", "reconcile.py", "sequence_io.py")
             },
         }
+        scope = {"top_per_bin": top_per_bin} if top_per_bin is not None else {}
         contract = {
             "schema_version": 1,
             "evidence": evidence,
             "mode": mode,
+            **scope,
             "batch_size": evaluator.batch_size,
             "reuse_from": str(source) if source else None,
             "bincomplete_version": __version__,
@@ -353,7 +367,9 @@ def assess(
             if started and max_rounds < max(started):
                 raise ValueError("--max-rounds must cover rounds already started")
         try:
-            return _execute(output, catalog, evaluator, limits, mode, max_rounds, source, evidence, paused)
+            return _execute(
+                output, catalog, evaluator, limits, mode, max_rounds, source, evidence, paused, **scope
+            )
         except Exception as error:
             summary = output / "summary.json"
             previous = read(summary) if summary.is_file() else {}

@@ -63,7 +63,12 @@ def test_compact_ensemble_and_global_overrides(tmp_path, dataset, monkeypatch):
     config, global_path = configuration(tmp_path, dataset, monkeypatch)
     original = load_plan(config).document
     assert [row["method"] for row in original["methods"]] == ["kmers", "hgb_full_pool", "logistic_full_pool"]
-    assert original["ensemble"] == {"gc_feature": True, "gc_filter": True, "gc_max_delta_pp": 5.0}
+    assert original["ensemble"] == {
+        "gc_feature": True,
+        "gc_filter": True,
+        "gc_max_delta_pp": 5.0,
+        "synthetic_cuts": True,
+    }
     assert all(row["recipe"]["pool_policy"] == "full" for row in original["methods"])
     assert all(row["recipe"]["search"]["params"]["max_checks"] == 128 for row in original["methods"])
     global_value = read(global_path)

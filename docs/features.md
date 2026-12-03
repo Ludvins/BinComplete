@@ -1,6 +1,6 @@
 # Model features, formulas and scoring
 
-This reference describes the six standard BinComplete profiles. It separates
+This reference describes the v0.7 ensemble and the six legacy profiles. It separates
 input representations, classifier features, neural inputs and candidate filters.
 Tables and formulas use the stored profile IDs. The preferred descriptive input
 aliases are listed in [method naming](migration.md#method-names).
@@ -15,6 +15,24 @@ Every formula below refers to a measured input, a derived feature or a model
 operation; none alone establishes biological membership or quality.
 
 ## Which inputs reach each model?
+
+The [v0.7 ensemble](v07_replay.md) scores every eligible donor with all three
+components. Each learned model also receives `depth_available`. The default
+GC feature adds one column for the absolute difference in percentage points
+between a donor's whole-contig GC and the visible core's length-weighted median
+GC. With a one-contig core, that median is the core contig's GC.
+
+| Ensemble classifier | Feature blocks | Columns with default GC |
+| --- | --- | --- |
+| `kmers` | 4 composition + 6 depth + 1 depth availability + 1 GC | 12 |
+| `hgb_full_pool` | Same blocks + 6 DNABERT-S similarity features | 18 |
+| `logistic_full_pool` | Same as `hgb_full_pool`, with weighted scaling | 18 |
+
+During [synthetic cut training](training_protocol.md#v07-ensemble-episodes),
+both positive and negative candidates have all six depth features and the
+availability indicator set to zero.
+
+### Legacy profile inputs
 
 | Method | Scoring input | Feature columns | Candidate retrieval |
 | --- | --- | --- | --- |

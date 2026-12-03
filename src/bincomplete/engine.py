@@ -121,10 +121,15 @@ def fit(
 
                 sources, validation = split_sources(sources, groups, spec["seed"])
                 all_sources = sources + validation
-                if any(len(source["members"]) == 1 for source in all_sources):
+                synthetic_cuts = spec["v07"].get("synthetic_cuts", True)
+                if synthetic_cuts and any(len(source["members"]) == 1 for source in all_sources):
                     encoder = fragment_encoder(context)
-                if method != "kmers" and encoder is None:
+                if not synthetic_cuts or (method != "kmers" and encoder is None):
                     if not any(len(source["members"]) >= 2 for source in all_sources):
+                        if not synthetic_cuts:
+                            raise ValueError(
+                                "Training with synthetic cuts disabled needs a multi-contig source"
+                            )
                         raise ValueError("Configure a compatible fragment encoder for single-contig training")
                     if not any(len(source["members"]) >= 2 for source in sources):
                         sources, validation = all_sources, []
@@ -166,6 +171,7 @@ def fit(
                     from .pipeline.examples import examples
 
                     positives = recovered = 0
+                    intact_single_positives = intact_single_recovered = 0
                     for sample in examples(context, validation, groups):
                         if not sample.labels.any() or sample.labels.all():
                             continue
@@ -177,14 +183,25 @@ def fit(
                         ).values
                         values = scorer.classifier.predict_scores(features)
                         order = np.lexsort((context.store.ids[sample.candidates], -values))
-                        positives += int(sample.labels.sum())
-                        recovered += int(sample.labels[order[:5]].sum())
+                        sample_positives = int(sample.labels.sum())
+                        sample_recovered = int(sample.labels[order[:5]].sum())
+                        positives += sample_positives
+                        recovered += sample_recovered
+                        if sample.episode.depth_available and len(sample.episode.core) == 1:
+                            intact_single_positives += sample_positives
+                            intact_single_recovered += sample_recovered
                     stats = stats | {
                         "fragments": fragments,
                         "validation": {
                             "groups": sorted({groups[source["genome_id"]] for source in validation}),
                             "sampled_positives": positives,
                             "sampled_recall_at_5": recovered / positives if positives else None,
+                            "intact_single_sampled_positives": intact_single_positives,
+                            "intact_single_sampled_recall_at_5": (
+                                intact_single_recovered / intact_single_positives
+                                if intact_single_positives
+                                else None
+                            ),
                         },
                     }
                     (root / "training-fragments.fasta").unlink(missing_ok=True)

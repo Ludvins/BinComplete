@@ -45,7 +45,7 @@ compressed file. FASTA IDs are the first header token and must match the assembl
 
 This walkthrough starts with a measured contig-depth table. If you only have bin
 FASTAs, per-bin quality results or a mean-only abundance matrix, obtain the full
-depth table from the upstream read-mapping analysis before running all six methods.
+depth table from the upstream read-mapping analysis before running the default ensemble.
 The mapping must refer to the same assembly and contig IDs, including unbinned
 contigs. Ask for per-contig means and measured depth variances for the selected
 sample, either as an accepted full JGI table or the TSV in the [input contract](inputs.md).

@@ -6,7 +6,8 @@ Run `bincomplete demo --output demo` to test installation without weights/data.
 
 | Guide | Purpose |
 | --- | --- |
-| [Shared configuration](global_configuration.md) | Paths, device, resources and six-method defaults |
+| [Shared configuration](global_configuration.md) | Paths, device, resources and experiment presets |
+| [v0.7 ensemble and replay](v07_replay.md) | Combined ranks, GC settings, single-contig training and assessment limits |
 | [Configuration reference](configuration.md) | Supported experiment schemas and overrides |
 | [Understanding the quantities](quantities.md) | Reads, depth, sequence distances, model scores and settings explained with examples |
 | [Glossary](glossary.md) | Core, source, recipient, construction and evidence terminology |

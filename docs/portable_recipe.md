@@ -1,10 +1,11 @@
-# Standard six-method recipe
+# Legacy six-method recipe
 
 For shared paths, method hyperparameters and compact dataset configurations,
-start with [global configuration](global_configuration.md). The materialized
-standalone recipe below remains supported.
+start with [global configuration](global_configuration.md) and the
+[default v0.7 ensemble](v07_replay.md). The standalone schema 1 recipe below
+reproduces the earlier six-method workflow.
 
-The standard experiment is `standard_v1`: cosine, composition HGB, DNABERT-S
+The legacy experiment is `standard_v1`: cosine, composition HGB, DNABERT-S
 HGB, single-query attention, full-pool HGB and full-pool logistic regression.
 Each profile has explicit preprocessing, sampling, classifier and search settings.
 

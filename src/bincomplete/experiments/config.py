@@ -234,14 +234,21 @@ def load_plan(config: str | Path, output: str | Path | None = None) -> Experimen
     ensemble = None
     if "ensemble" in raw:
         value = raw["ensemble"]
-        _keys(value, {"gc_feature", "gc_filter", "gc_max_delta_pp", "fragment_encoder"}, "ensemble")
+        _keys(
+            value,
+            {"gc_feature", "gc_filter", "gc_max_delta_pp", "fragment_encoder", "synthetic_cuts"},
+            "ensemble",
+        )
         ensemble = {
             "gc_feature": value.get("gc_feature", True),
             "gc_filter": value.get("gc_filter", True),
             "gc_max_delta_pp": value.get("gc_max_delta_pp", 5.0),
+            "synthetic_cuts": value.get("synthetic_cuts", True),
         }
         if any(type(ensemble[key]) is not bool for key in ("gc_feature", "gc_filter")):
             raise ValueError("GC feature and filter settings must be boolean")
+        if type(ensemble["synthetic_cuts"]) is not bool:
+            raise ValueError("synthetic_cuts must be boolean")
         cutoff = ensemble["gc_max_delta_pp"]
         if type(cutoff) not in (float, int) or not math.isfinite(cutoff) or not 0 <= cutoff <= 100:
             raise ValueError("GC margin must be between 0 and 100 percentage points")
@@ -258,6 +265,10 @@ def load_plan(config: str | Path, output: str | Path | None = None) -> Experimen
             raise ValueError("Ensemble requires expanded_ranked_alternatives")
         if any(row["recipe"]["v07"].get("gc_feature", True) != ensemble["gc_feature"] for row in methods):
             raise ValueError("Ensemble classifiers must use the same GC feature setting")
+        if any(
+            row["recipe"]["v07"].get("synthetic_cuts", True) != ensemble["synthetic_cuts"] for row in methods
+        ):
+            raise ValueError("Ensemble classifiers must use the same synthetic_cuts setting")
         for row in methods[1:]:
             other = row["recipe"]
             if first["search"] != other["search"] or any(

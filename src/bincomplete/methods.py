@@ -209,8 +209,8 @@ def recipe(method: str, limits: ResourceLimits, settings: dict[str, Any] | None 
             if (
                 requested_method not in V07_METHODS
                 or not isinstance(value, dict)
-                or set(value) - {"gc_feature", "fragment_encoder"}
-                or type(value.get("gc_feature", True)) is not bool
+                or set(value) - {"gc_feature", "fragment_encoder", "synthetic_cuts"}
+                or any(type(value.get(name, True)) is not bool for name in ("gc_feature", "synthetic_cuts"))
             ):
                 raise ValueError("Invalid v0.7 classifier settings")
             encoder = value.get("fragment_encoder")

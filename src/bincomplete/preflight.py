@@ -273,7 +273,8 @@ def preflight(config: str | Path) -> dict[str, Any]:
                 warnings.append(f"{name}: no unassigned donor contigs; proposals cannot add contigs")
             if name == document["training"]:
                 singleton_count = sum(len(members) == 1 for members in info["bins"].values())
-                if singleton_count and document.get("ensemble"):
+                ensemble = document.get("ensemble")
+                if singleton_count and ensemble and ensemble["synthetic_cuts"]:
                     supplied = (info["embedding"] or {}).get("provider") != "frozen_local"
                     configured = methods[1]["recipe"]["v07"].get("fragment_encoder")
                     if supplied and configured is None:
@@ -291,6 +292,11 @@ def preflight(config: str | Path) -> dict[str, Any]:
                             errors.append(f"{name}: fragment encoder space differs from the supplied vectors")
                 for row in methods:
                     scorer = row["recipe"]["scorer"]
+                    v07 = row["recipe"].get("v07")
+                    if v07 is not None and not v07.get("synthetic_cuts", True) and not sources:
+                        errors.append(
+                            f"{row['id']}: synthetic cuts disabled and no multi-contig training sources"
+                        )
                     method_groups = set(info["groups"].values()) if "v07" in row["recipe"] else groups
                     if row["method"] != "cosine" and len(method_groups) < 2:
                         errors.append(f"{row['id']}: training needs at least two unrelated source groups")
@@ -337,8 +343,9 @@ def preflight(config: str | Path) -> dict[str, Any]:
             dependencies.add("torch")
             devices.add(scorer["params"].get("device", "cpu"))
     for row in methods:
-        fragments = row["recipe"].get("v07", {}).get("fragment_encoder")
-        if fragments and row["method"] != "kmers":
+        v07 = row["recipe"].get("v07", {})
+        fragments = v07.get("fragment_encoder")
+        if fragments and v07.get("synthetic_cuts", True) and row["method"] != "kmers":
             dependencies.update({"torch", "transformers", "einops"})
             devices.add(fragments["options"].get("device", "cpu"))
     for name, info in inspected.items():

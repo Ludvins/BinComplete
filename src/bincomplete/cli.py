@@ -229,6 +229,9 @@ def _main(argv: list[str] | None = None) -> int:
     assessment.add_argument("--output", type=Path, required=True)
     assessment.add_argument("--mode", choices=("greedy", "full"), required=True)
     assessment.add_argument("--max-rounds", type=int)
+    assessment.add_argument(
+        "--top-per-bin", type=int, help="In full mode, assess only the first N distinct constructions per bin"
+    )
     assessment.add_argument("--reuse-from", type=Path)
     assessment.add_argument("--memory-gib", type=float, default=4.0)
     exporter = commands.add_parser("export", help="Materialize selected FASTAs once")
@@ -257,6 +260,7 @@ def _main(argv: list[str] | None = None) -> int:
                 args.output,
                 mode=args.mode,
                 max_rounds=args.max_rounds,
+                top_per_bin=args.top_per_bin,
                 reuse_from=args.reuse_from,
                 memory_gib=args.memory_gib,
             )

@@ -65,10 +65,11 @@ bincomplete experiment --config runs/sampleA/experiment.json
 
 Initialization creates the experiment directory, `experiment.json` dataset
 declaration and `README.txt`; the run creates its `results/` subdirectory. It
-inherits enabled methods, encoder options, shared cache and method settings. It
-does not download anything. Methods execute sequentially; embeddings are computed
-once per dataset or reused from an exact compatible cache. Five models fit from
-original memberships. The [v0.7 ensemble](v07_replay.md) is the compact default. In legacy runs, cosine is analytic.
+inherits the preset, encoder options, shared cache and method settings.
+The compact default is the [v0.7 ensemble](v07_replay.md), which fits three
+classifiers on original memberships. Embeddings are computed once per dataset
+or reused from a compatible bundle or cache. In the legacy six-method preset,
+five methods train and cosine is analytic.
 If no recipient list is supplied, proposals cover all supplied bins.
 Add `init --recipients incomplete_bins.txt` for
 a fixed subset. No quality table is used as training supervision.
@@ -125,6 +126,7 @@ The generated global file exposes these sections:
 | Section | Controls |
 | --- | --- |
 | `encoder_path`, `device`, `cache` | Local weights, numerical device, reusable representation cache |
+| `preset` | `ensemble_v07` by default, or `standard_v1` for legacy runs |
 | `enabled_methods` | Explicit subset of the supported six methods |
 | `[resources]` | Threads, working-memory budget, cache ceiling, scoring block size |
 | `[encoder]` | Windows, token limit, strands, precision, batch size and vector storage |

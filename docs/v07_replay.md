@@ -3,8 +3,10 @@
 
 New compact experiments default to `ensemble_v07`. Three classifiers score the
 same eligible donor pool. They are `kmers`, `hgb_full_pool` (DNABERT-S HGB), and
-`logistic_full_pool`. The consensus orders donors by mean rank, worst component
-rank, then contig ID. Its stored score encodes rank order on a 0–1 scale.
+`logistic_full_pool`. Each classifier sorts candidates by descending score and
+gives tied scores their average rank. The consensus sorts by mean rank, worst
+component rank, then contig ID. For position $r$ in a pool of $n$ donors, the
+stored combined score is $(n-r+1)/n$.
 
 ### Settings
 
@@ -21,11 +23,20 @@ method lists also support independent runs. To configure the ensemble, add an
 }
 ```
 
-The GC feature is the candidate's whole-contig GC difference in percentage
+The GC feature is the absolute whole-contig GC difference in percentage
 points from the length-weighted median GC of the visible bin. Training recalculates
 the baseline after masking. The inclusive ±5-point gate applies to recruitment.
 Candidates with unavailable GC remain subject to the other eligibility rules.
 `gc_feature` and `gc_filter` can be disabled independently.
+
+Set `"synthetic_cuts": false` inside `ensemble` to skip artificial cuts for all
+three classifiers. The default is `true`. With cuts disabled, training still
+uses intact one-contig cores from multi-contig bins and their measured depth.
+This setting requires usable multi-contig training sources. Supplied whole-contig
+embeddings work without a fragment encoder in this mode.
+Compare the two settings using `intact_single_sampled_recall_at_5` in each
+model's validation statistics. It uses held-out intact one-contig cores with
+measured depth. The overall sampled recall can include synthetic examples.
 
 Synthetic cuts use the training assembly's local encoder. If the assembly uses
 precomputed vectors, add `"fragment_encoder": {"path": "/models/dnabert_s",
@@ -34,14 +45,37 @@ vectors. The encoder space must match. With supplied vectors and no matching
 encoder configured, the two embedding methods report skipped cuts and train on
 intact single-contig cores. The 4-mer method can make cuts directly. All six depth
 features and the depth availability indicator are zero for the whole synthetic
-cut episode. Intact examples use measured contig-level depth and variance.
+cut episode, including negatives. Intact examples use measured contig-level
+depth and variance. See the [training protocol](training_protocol.md#v07-ensemble-episodes)
+for how the cuts, source splits, and unused flanks are handled.
 
-The experiment summary identifies the ensemble proposal artifact. `candidates.tsv`
-lists its assessment queue. Within each proposal size, proposals with a better
-worst donor rank go first, followed by mean donor rank. Assessment interleaves
-sizes in ascending order. The Inspector shows component scores and ranks.
+The experiment summary identifies the combined artifact under
+`ensemble.proposals`. The three method directories contain component ranking
+artifacts, and `candidates.tsv` lists the combined proposals under
+`ensemble_v07`. The search uses singleton, ranked-prefix and swap proposals,
+enforces the configured length budget, and deduplicates memberships. Within
+each addition size, proposals with a better worst donor rank go first, followed
+by mean donor rank and proposal ID. The queue takes one proposal per available
+size in ascending order and repeats until it reaches the configured cap.
+The Inspector shows component scores and ranks alongside the proposal's
+position in that queue.
 The [report command](reporting.md) includes the original and added GC and depth
 points for each modified bin by default.
+
+### Assess the proposal queue
+
+Use the [assessment configuration](evaluation.md#run-checkm2-and-rna-checks-with-bincomplete)
+from your project. For a bounded full assessment, set a per-bin cap:
+
+```shell
+bincomplete assess --experiment results --config assess.toml --output quality-top8 --mode full --top-per-bin 8
+```
+
+The cap counts distinct constructions per eligible bin. Full mode reconciles
+the proposals that pass the external HQ policy within that scope. To compare
+smaller caps, [reuse the completed larger assessment](evaluation.md#run-checkm2-and-rna-checks-with-bincomplete)
+with the same experiment and evaluator settings. Use separate output
+directories. Greedy assessment instead uses a round budget.
 
 ### Cluster replay
 
@@ -61,7 +95,7 @@ python tools/replay_v07.py prepare --output /data/v07-replay \
   --dataset dataset6=/data/dataset6/experiment.json
 ```
 
-Run each dataset and arm through the scheduler with the same round budget and
+Run each dataset and arm in greedy mode through the scheduler with the same round budget and
 resources. The four arms are `baseline` (legacy methods), `ensemble` (GC feature
 and gate disabled), `gc-feature` (feature only), and `gc-filter` (both enabled).
 Keep the original explicit method list in the baseline template if the previous

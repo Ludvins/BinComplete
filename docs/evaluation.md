@@ -30,9 +30,10 @@ The relative `--output` paths on these CLI commands use the current working dire
 
 ## Export candidates for external assessment
 
-`results/report.md` lists each completed proposal artifact. For one method the
-usual path is `results/methods/METHOD/propose/0001`; use the actual path from the
-report, because resumed attempts may have another number. Create a candidate
+`results/report.md` lists the completed proposal artifacts. The ensemble uses
+the proposal path recorded under `ensemble.proposals` in `results/summary.json`.
+An independent method usually uses `results/methods/METHOD/propose/0001`.
+Use the recorded path because resumed attempts may have different numbers. Create a candidate
 table, select `proposal_id` values and save them one per line in `candidates.txt`.
 The table records full members, recipient, method, construction identity and
 sequence-set identity. It includes scores and a default **assessment priority**;
@@ -59,9 +60,9 @@ Candidate inventories include these additional columns:
 | `added_contig_count` | Number of contigs added to the intact original bin. |
 | `mean_added_score` | Arithmetic mean of those donors' saved membership scores against the original bin. |
 | `min_added_score` | Minimum of those membership scores. |
-| `within_size_rank` | One-based position among proposals adding the same number of contigs, sorted by descending mean score and then proposal ID. |
+| `within_size_rank` | One-based position among proposals of the same addition size. The ensemble sorts by worst donor rank, then mean donor rank. Independent legacy methods sort by descending mean score. Proposal ID breaks remaining ties. |
 | `priority_rank` | One-based position after cycling through addition counts in ascending order, taking one proposal from each count per round. |
-| `priority_strategy` | `size_balanced_mean`. |
+| `priority_strategy` | `size_balanced_weakest_donor` for the v0.7 ensemble or `size_balanced_mean` for legacy artifacts. |
 | `assessment_tier` | 1 for the first 40 priority positions in a group; 2 for every remaining position. |
 
 For an added-contig set $A$, with saved donor score $s_i$,
@@ -70,7 +71,9 @@ $\mathrm{min\_added\_score}=\min_{i\in A}s_i$. The balanced strategy creates an
 ordering, not an additional numerical confidence score. For example, if addition
 counts 1, 2 and 3 are present, take the best one-contig proposal, best two-contig
 proposal, best three-contig proposal, then the second-best of each, continuing
-until **every** proposal has a position. Exhausted groups are skipped.
+until **every** proposal has a position. Exhausted groups are skipped. Ensemble
+donor scores encode the combined rank, while each model's saved score and rank
+remain available in the [Inspector report](reporting.md).
 
 Ranks are computed separately for each method artifact and recipient. Raw scores
 from different methods or bins are not on a common calibrated scale, and none
@@ -193,11 +196,25 @@ The `--memory-gib` option controls BinComplete's own allocation budget.
   per round. Selection waits for the entire round, even across multiple batches.
   A compatible HQ pass reserves its contigs and retires its recipient. Increase
   the cumulative `--max-rounds` and rerun the command to continue.
-- **Full** tests the whole eligible catalog and uses `reconcile` to maximize
-  compatible gains. `--reuse-from` verifies and reuses the baseline and complete
-  batches from an assessment created by this command. Full mode keeps their
-  original matched controls and considers all qualifying alternatives. Keep the
-  source assessment directory available for verification on resume.
+- **Full** uses `reconcile` to maximize compatible gains after testing the
+  eligible catalog. Use `--top-per-bin N` to test only the first N distinct
+  constructions per eligible bin in the saved assessment order. The cap applies
+  to the combined scope of fresh and reused checks. Constructions outside it
+  are marked `SKIPPED_TOP_PER_BIN` in the assessment table. Use a separate output
+  directory for each cap.
+- **Reuse** in full mode verifies baseline and candidate batches from a
+  standalone greedy or full assessment of the same experiment and evaluator
+  contract. Reused constructions retain their original matched controls. Keep the
+  source directory available for verification on resume.
+
+To compare nested caps with one set of quality checks, assess the largest cap
+first and reuse its results at each smaller cap.
+
+```bash
+bincomplete assess --experiment results --config assess.toml --output quality-top8 --mode full --top-per-bin 8
+bincomplete assess --experiment results --config assess.toml --output quality-top4 --mode full --top-per-bin 4 --reuse-from quality-top8
+bincomplete assess --experiment results --config assess.toml --output quality-top2 --mode full --top-per-bin 2 --reuse-from quality-top8
+```
 
 The `canonical-trna18-v1` policy uses completeness above 90%, contamination below 5%,
 detected 5S, 16S and 23S rRNA, and at least 18 directly reported canonical amino-acid

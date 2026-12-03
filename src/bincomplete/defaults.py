@@ -237,7 +237,10 @@ def expand_experiment(raw: dict[str, Any], base: Path) -> tuple[dict, dict, dict
             ensemble = result["ensemble"]
             if not isinstance(ensemble, dict):
                 raise ValueError("Ensemble settings must be an object")
-            overrides["v07"] = {"gc_feature": ensemble.get("gc_feature", True)}
+            overrides["v07"] = {
+                "gc_feature": ensemble.get("gc_feature", True),
+                "synthetic_cuts": ensemble.get("synthetic_cuts", True),
+            }
             if "fragment_encoder" in ensemble:
                 encoder = ensemble["fragment_encoder"]
                 if not isinstance(encoder, dict) or not isinstance(encoder.get("path"), str):

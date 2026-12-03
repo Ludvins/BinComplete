@@ -23,6 +23,7 @@ from bincomplete.features.gc import gc_difference, gc_percent
 from bincomplete.masking import Mask
 from bincomplete.pipeline.examples import examples
 from bincomplete.pipeline.fragments import cut_spans, split_sources
+from bincomplete.preflight import preflight
 from bincomplete.prioritization import ENSEMBLE_PRIORITY, proposal_priorities
 
 
@@ -167,6 +168,7 @@ def test_default_ensemble_fit_cuts_through_assessment_and_inspector(
                 "cache_gib": 0.01,
                 "chunk_size": 3,
             },
+            "retriever": {"max_length_fraction": 20.0},
             "methods": {
                 method: {"seed": seed} for method in ("kmers", "hgb_full_pool", "logistic_full_pool")
             },
@@ -206,6 +208,13 @@ def test_default_ensemble_fit_cuts_through_assessment_and_inspector(
     summary = result.manifest
     assert summary["status"] == "SUCCEEDED", summary["methods"]
     assert set(summary["methods"]) == {"kmers", "hgb_full_pool", "logistic_full_pool"}
+
+    def training_examples(model):
+        return [
+            json.loads(line)
+            for line in next(model.glob("examples/*/examples.jsonl")).read_text().splitlines()
+        ]
+
     for item in summary["methods"].values():
         model = Path(item["model"])
         meta = read(model / "model.json")
@@ -213,11 +222,45 @@ def test_default_ensemble_fit_cuts_through_assessment_and_inspector(
         assert meta["training_statistics"]["cut_training_episodes"] == 6
         assert set(meta["training_groups"]).isdisjoint(meta["training_statistics"]["validation"]["groups"])
         assert list(model.glob("training-fragments.json"))
-        examples = next(model.glob("examples/*/examples.jsonl")).read_text().splitlines()
-        cut_examples = [row for line in examples if not (row := json.loads(line))["depth_available"]]
+        cut_examples = [row for row in training_examples(model) if not row["depth_available"]]
         assert len(cut_examples) == 6 and all(set(row["labels"]) == {0, 1} for row in cut_examples)
         individual = Path(item["proposals"])
         assert (individual / "memberships.jsonl").stat().st_size == 0
+
+    no_cuts = tmp_path / "no-cuts.json"
+    settings = read(config)
+    settings["output"] = "experiment-no-cuts"
+    settings["ensemble"]["synthetic_cuts"] = False
+    save(no_cuts, settings)
+
+    def unexpected_encoder(*args):
+        raise AssertionError("Training with synthetic cuts disabled must skip fragment encoding")
+
+    with monkeypatch.context() as disabled:
+        disabled.setattr("bincomplete.representations.dna.local_contract", unexpected_encoder)
+        disabled.setattr("bincomplete.representations.dna.frozen_array", unexpected_encoder)
+        report = preflight(no_cuts)
+        assert report["ready"], report["errors"]
+        assert "torch" not in report["dependencies"]
+        uncut = run_experiment(no_cuts).manifest
+
+    assert uncut["status"] == "SUCCEEDED", uncut["methods"]
+    assert uncut["ensemble"]["settings"]["synthetic_cuts"] is False
+    for method, item in uncut["methods"].items():
+        model = Path(item["model"])
+        assert not (model / "training-fragments.json").exists()
+        stats = read(model / "model.json")["training_statistics"]
+        assert stats["fragments"]["cut_examples"] == stats["cut_training_episodes"] == 0
+        original_model = Path(summary["methods"][method]["model"])
+        intact = [row for row in training_examples(original_model) if row["depth_available"]]
+        assert training_examples(model) == intact
+        assert any(len(row["core"]) == 1 and not row["absent"] for row in intact)
+        original_stats = read(original_model / "model.json")["training_statistics"]["validation"]
+        assert stats["validation"]["intact_single_sampled_positives"] > 0
+        assert (
+            stats["validation"]["intact_single_sampled_positives"]
+            == original_stats["intact_single_sampled_positives"]
+        )
 
     ensemble = Path(summary["ensemble"]["proposals"])
     catalog = Catalog.load(result.path, limits)
@@ -301,7 +344,15 @@ def test_default_ensemble_fit_cuts_through_assessment_and_inspector(
 
 def test_replay_config_uses_an_isolated_cache_per_arm(tmp_path):
     source = tmp_path / "template.json"
-    save(source, {"schema_version": 2, "cache": "scratch", "datasets": {"sample": {"prepared": "prepared"}}})
+    save(
+        source,
+        {
+            "schema_version": 2,
+            "cache": "scratch",
+            "datasets": {"sample": {"prepared": "prepared"}},
+            "ensemble": {"synthetic_cuts": False},
+        },
+    )
     evaluator = tmp_path / "assess.toml"
     evaluator.touch()
     campaign = tmp_path / "replay"
@@ -320,5 +371,7 @@ def test_replay_config_uses_an_isolated_cache_per_arm(tmp_path):
         ],
         check=True,
     )
-    caches = [Path(read(p)["cache"]) for p in (campaign / "sample").glob("*/config.json")]
+    recipes = [read(p) for p in (campaign / "sample").glob("*/config.json")]
+    caches = [Path(recipe["cache"]) for recipe in recipes]
     assert len(set(caches)) == 4 and all(path.is_relative_to(tmp_path / "scratch") for path in caches)
+    assert [recipe["ensemble"]["synthetic_cuts"] for recipe in recipes if "ensemble" in recipe] == [False] * 3

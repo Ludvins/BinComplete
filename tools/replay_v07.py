@@ -46,12 +46,15 @@ def prepare(output, datasets, assess_config):
         for entry in original.get("methods", []):
             if isinstance(entry, dict) and isinstance(entry.get("settings"), str):
                 entry["settings"] = absolute(entry["settings"], path.parent)
-        encoder = original.pop("ensemble", {}).get("fragment_encoder")
+        ensemble = original.pop("ensemble", {})
+        settings = {"synthetic_cuts": ensemble.get("synthetic_cuts", True)}
+        encoder = ensemble.get("fragment_encoder")
         if encoder:
             encoder["path"] = absolute(encoder["path"], path.parent)
-        templates[name] = (original, encoder)
+            settings["fragment_encoder"] = encoder
+        templates[name] = (original, settings)
     output.mkdir(parents=True, exist_ok=False)
-    for name, (base, encoder) in templates.items():
+    for name, (base, settings) in templates.items():
         for arm, switches in ARMS.items():
             folder = output / name / arm
             folder.mkdir(parents=True)
@@ -64,7 +67,7 @@ def prepare(output, datasets, assess_config):
             config["preset"] = "ensemble_v07" if switches is not None else "standard_v1"
             if switches is not None:
                 config.pop("methods", None)
-                config["ensemble"] = switches | ({"fragment_encoder": encoder} if encoder else {})
+                config["ensemble"] = switches | settings
             save(folder / "config.json", config)
     save(
         output / "campaign.json",

@@ -93,7 +93,7 @@ BinComplete accepts generic files independently of the upstream binner.
 | --- | --- |
 | Assembly FASTA | Contig sequences, including candidate contigs. |
 | Bin FASTA directory or membership TSV | Original contig-to-bin assignments. Supply exactly one format. |
-| Coverage table | Means for all assembly contigs; measured variance is also required by `kmers`, `dnabert_s`, `hgb_full_pool` and `logistic_full_pool`. |
+| Coverage table | Required for v0.7. The default three-classifier ensemble needs measured mean read depth and depth variance for every assembly contig, including unbinned candidates. |
 | Recipient IDs | Optional list of bins to refine, one bin ID per line. |
 | Candidate IDs | Optional list restricting the unassigned candidate pool. |
 | Related-bin groups | Optional group assignments used to exclude related sources from negative sampling and neural selection splits. |
@@ -104,6 +104,10 @@ Membership TSVs accept `contig_id` and `bin_id` columns. Coverage TSVs accept
 IDs must agree with the first token in the assembly FASTA headers. See the
 [input formats and representation contracts](docs/inputs.md) for complete schemas,
 candidate restrictions, and validation rules.
+
+The ensemble uses measured depth for intact training examples and proposal
+ranking. During synthetic-cut training, it masks the derived depth features
+for every candidate in the episode.
 
 ## Run the default v0.7 ensemble
 

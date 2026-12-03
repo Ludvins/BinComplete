@@ -1,6 +1,24 @@
 import { addedContigs } from "./inspector-contigs.js";
 import { basePairs, el, link, num, panel, pct, pill, routeTo } from "./inspector-ui.js";
 
+export function overviewPlotSelection() {
+  const listeners = new Set();
+  let selected;
+  const update = (next) => {
+    if (selected === next) return;
+    selected = next;
+    for (const listener of listeners) listener(selected);
+  };
+  return {
+    subscribe: (listener) => listeners.add(listener),
+    toggle(bin, point) {
+      const same = selected?.bin === bin && (!point || selected.point?.row === point.row);
+      update(same ? undefined : { bin, point });
+    },
+    clear: () => update(undefined),
+  };
+}
+
 function median(values) {
   const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
   if (!sorted.length) return undefined;
@@ -9,7 +27,6 @@ function median(values) {
 }
 
 function coveragePoints(report, bins) {
-  const relative = [];
   const plotted = new Map();
   for (const { id, contig_evidence: evidence, selected_proposal_id: proposal } of bins) {
     if (!evidence) continue;
@@ -18,6 +35,7 @@ function coveragePoints(report, bins) {
     const medianGc = median(original.map((row) => row.gc_fraction));
     const medianDepth = median(original.map((row) => row.mean_depth));
     const points = [];
+    const relative = [];
     for (const [kind, rows] of [["original", original], ["added", added]]) {
       for (const row of rows) {
         if (!Number.isFinite(row.gc_fraction) || !Number.isFinite(row.mean_depth)) continue;
@@ -29,9 +47,10 @@ function coveragePoints(report, bins) {
         }
       }
     }
-    if (points.length) plotted.set(id, { points, addedCount: added.length });
+    if (points.length) plotted.set(id, { points, relative, addedCount: added.length });
   }
-  return { raw: [...plotted.values()].flatMap(({ points }) => points), relative, plotted };
+  const groups = [...plotted.values()];
+  return { raw: groups.flatMap(({ points }) => points), relative: groups.flatMap((group) => group.relative), plotted };
 }
 
 function extent(values) {
@@ -96,7 +115,7 @@ function gridLine(area, axis, position, label, reference = false) {
   area.append(line);
 }
 
-function scatter(title, points, { largest, pointDetails, marks, relative = false, sharedDepth, depthRange }) {
+function scatter(title, points, { largest, pointDetails, marks, contigMarks, relative = false, sharedDepth, depthRange }) {
   const xValues = points.map(({ x }) => x);
   const yValues = points.map(({ y }) => y);
   if (relative) {
@@ -133,21 +152,23 @@ function scatter(title, points, { largest, pointDetails, marks, relative = false
   area.setAttribute("aria-label", title);
   for (const point of points) {
     const { bin, kind, row, x, y } = point;
-    const label = kind === "added" ? row.id : "Original contig";
+    const label = kind === "added" ? "Selected addition" : "Original contig";
     const values = `${pct(row.gc_fraction * 100)} GC · ${depthValue(row.mean_depth)} depth · ${basePairs(row.length_bp)}`;
     const comparison = relative ? `${num(x)} pp GC difference · ${depthValue(y)} original median depth` : "";
     const mark = el("button", `coverage-point ${kind}`);
     mark.type = "button";
     mark.tabIndex = -1;
     mark.dataset.coverageBin = bin;
-    mark.setAttribute("aria-label", [bin, label, values, comparison].filter(Boolean).join(" · "));
+    mark.setAttribute("aria-label", [bin, label, row.id, values, comparison].filter(Boolean).join(" · "));
     mark.style.left = `${xPosition(x) * 100}%`;
     mark.style.bottom = `${yAxis.position(y) * 100}%`;
     mark.style.setProperty("--coverage-point-size", `${5 + 10 * Math.sqrt(row.length_bp / largest)}px`);
     area.append(mark);
-    if (!marks.has(bin)) marks.set(bin, []);
-    marks.get(bin).push(mark);
-    pointDetails.set(mark, { area, tooltip, bin, label, values, comparison });
+    if (!marks.has(bin)) marks.set(bin, new Set());
+    marks.get(bin).add(mark);
+    if (!contigMarks.has(row)) contigMarks.set(row, new Set());
+    contigMarks.get(row).add(mark);
+    pointDetails.set(mark, { area, tooltip, bin, label, row, values, comparison });
   }
 
   const yLabel = relative ? "Depth ÷ original median (log scale)"
@@ -160,11 +181,26 @@ function scatter(title, points, { largest, pointDetails, marks, relative = false
 
 function plotLegend(yAxis, relative = false) {
   const legend = relative
-    ? el("div", "legend coverage-legend", el("span", "coverage-median-key", "Original medians"))
+    ? el("div", "legend coverage-legend", el("span", "added", "Selected additions"),
+      el("span", "coverage-median-key", "Original medians"))
     : el("div", "legend contig-legend coverage-legend",
       el("span", "original", "Original contigs"), el("span", "added", "Selected additions"), "Larger dots show longer contigs");
   if (yAxis.positive && yAxis.zero) legend.append(el("span", "", "Zero depth shown below the log scale"));
   return legend;
+}
+
+function binScatter(title, points, options, sharedDepth) {
+  const originalDepths = points.filter(({ kind }) => kind === "original").map(({ y }) => y);
+  const depthRange = originalDepths.length > 1 ? extent(originalDepths) : undefined;
+  return { ...scatter(title, points, { ...options, sharedDepth, depthRange }), originalCount: originalDepths.length };
+}
+
+function relativeCoveragePanel(title, points, options) {
+  if (!points.length) {
+    return panel(title, el("p", "description", "No additions have both measurements and original medians with positive depth."));
+  }
+  const { chart, yAxis } = scatter(title, points, { ...options, relative: true });
+  return panel(title, chart, plotLegend(yAxis, true));
 }
 
 function binCoverageGrid(plotted, options, sharedDepth) {
@@ -172,18 +208,18 @@ function binCoverageGrid(plotted, options, sharedDepth) {
   const legend = plotLegend(sharedDepth);
   legend.append(el("span", "coverage-range-key", "Original depth range"), "Shared depth scale");
   for (const [id, { points }] of plotted) {
-    const original = points.filter(({ kind }) => kind === "original");
-    const depthRange = original.length > 1 ? extent(original.map(({ y }) => y)) : undefined;
-    const { chart } = scatter(id, points, { ...options, sharedDepth, depthRange });
-    const counts = `${num(original.length)} original · ${num(points.length - original.length)} added`;
+    const { chart, originalCount } = binScatter(id, points, options, sharedDepth);
+    const counts = `${num(originalCount)} original · ${num(points.length - originalCount)} added`;
     grid.append(el("section", "panel padded coverage-bin-card",
       el("h3", "", link(id, routeTo("bins", id))), el("p", "chart-caption", counts), chart));
   }
   return el("div", "coverage-bin-content", legend, grid);
 }
 
-function placeTooltip(mark, { area, tooltip, bin, label, values, comparison }) {
-  tooltip.replaceChildren(el("strong", "", bin), el("span", "", label), el("span", "", values),
+function placeTooltip(mark, { area, tooltip, bin, label, row, values, comparison }) {
+  tooltip.replaceChildren(el("strong", "coverage-hover-label", label),
+    ...(row.id ? [el("span", "", row.id)] : []),
+    el("span", "muted", `Bin · ${bin}`), el("span", "", values),
     ...(comparison ? [el("span", "", comparison)] : []));
   tooltip.hidden = false;
   const bounds = area.getBoundingClientRect();
@@ -194,7 +230,7 @@ function placeTooltip(mark, { area, tooltip, bin, label, values, comparison }) {
   tooltip.style.top = `${above >= 0 ? above : dot.bottom - bounds.top + 8}px`;
 }
 
-export function coverageOverview(report, bins) {
+export function coverageOverview(report, bins, selection) {
   const { raw, relative, plotted } = coveragePoints(report, bins);
   if (!raw.length) {
     const empty = panel("GC and read depth", el("p", "description", bins.length
@@ -202,15 +238,14 @@ export function coverageOverview(report, bins) {
     return el("div", "overview-coverage", empty);
   }
   const largest = raw.reduce((length, { row }) => Math.max(length, row.length_bp), 1);
-  const pointDetails = new Map();
+  const pointDetails = new WeakMap();
   const marks = new Map();
-  const options = { largest, pointDetails, marks };
+  const contigMarks = new Map();
+  const options = { largest, pointDetails, marks, contigMarks };
   const rawTitle = "GC and depth across modified bins";
   const relativeTitle = "Additions relative to their recipient bin";
   const rawPlot = scatter(rawTitle, raw, options);
-  const relativePlot = relative.length ? scatter(relativeTitle, relative, { ...options, relative: true }) : null;
-  const relativePanel = relativePlot ? panel(relativeTitle, relativePlot.chart, plotLegend(relativePlot.yAxis, true))
-    : panel(relativeTitle, el("p", "description", "No additions have both measurements and original medians with positive depth."));
+  const relativePanel = relativeCoveragePanel(relativeTitle, relative, options);
   const list = el("div", "coverage-bin-list");
   const summary = el("summary", "coverage-control coverage-trigger", "Highlight a bin");
   const picker = el("details", "coverage-bins", summary, list);
@@ -235,9 +270,15 @@ export function coverageOverview(report, bins) {
   const toolbar = el("div", "coverage-toolbar", status, el("div", "coverage-controls", clear, picker));
   const panels = el("div", "split equal coverage-panels",
     panel(rawTitle, rawPlot.chart, plotLegend(rawPlot.yAxis)), relativePanel);
+  const focusedPlots = el("section", "coverage-focused");
+  focusedPlots.hidden = true;
   const perBin = el("details", "panel bin-disclosure coverage-by-bin",
     el("summary", "", "GC and read depth by modified bin", pill(`${num(plotted.size)} ${plotted.size === 1 ? "bin" : "bins"}`)));
-  const section = el("div", "overview-coverage", toolbar, panels, perBin);
+  const hoverKey = el("div", "coverage-highlight-key",
+    el("span", "coverage-point-key", "Hovered contig"),
+    el("span", "coverage-pinned-key", "Clicked contig"),
+    el("span", "coverage-peer-key", "Other contigs in the same bin"));
+  const section = el("div", "overview-coverage", toolbar, hoverKey, panels, focusedPlots, perBin);
   section.setAttribute("role", "region");
   section.setAttribute("aria-label", "GC and read depth of selected additions");
 
@@ -245,12 +286,53 @@ export function coverageOverview(report, bins) {
     const mark = node instanceof Element ? node.closest("[data-coverage-bin]") : null;
     return section.contains(mark) ? mark : null;
   };
-  let hovered, focused, selected, active, tooltipMark;
+  let hovered, focused, selected, selectedPoint, active, tooltipMark;
+  const markContig = (point, className, on) => {
+    for (const mark of contigMarks.get(point?.row) ?? []) mark.classList.toggle(className, on);
+  };
+  const restoreMarks = () => {
+    for (const point of marks.get(active) ?? []) point.classList.add("highlighted");
+    markContig(pointDetails.get(tooltipMark), "point-in-focus", true);
+    markContig(selectedPoint, "point-pinned", true);
+  };
   perBin.addEventListener("toggle", () => {
     if (!perBin.open || perBin.children.length > 1) return;
     perBin.append(binCoverageGrid(plotted, options, rawPlot.yAxis));
-    for (const point of marks.get(active) ?? []) point.classList.add("highlighted");
+    restoreMarks();
   });
+
+  function showBinPlots(bin) {
+    for (const mark of focusedPlots.querySelectorAll(".coverage-point")) {
+      const { row, bin: owner } = pointDetails.get(mark);
+      marks.get(owner).delete(mark);
+      contigMarks.get(row).delete(mark);
+      if (hovered === mark) hovered = null;
+      if (focused === mark) focused = null;
+    }
+    focusedPlots.hidden = bin === undefined;
+    if (bin === undefined) {
+      focusedPlots.replaceChildren();
+      return;
+    }
+    const heading = el("h2", "", "Plots for ", link(bin, routeTo("bins", bin)));
+    const group = plotted.get(bin);
+    if (!group) {
+      focusedPlots.replaceChildren(heading, panel("GC and read depth",
+        el("p", "description", "No paired contig GC and read depth are saved for this bin.")));
+      return;
+    }
+    const title = "GC and read depth";
+    const absolute = binScatter(title, group.points, options, rawPlot.yAxis);
+    const legend = plotLegend(absolute.yAxis);
+    if (absolute.originalCount > 1) legend.append(el("span", "coverage-range-key", "Original depth range"));
+    focusedPlots.replaceChildren(
+      heading,
+      el("div", "split equal coverage-focused-panels",
+        panel(title, absolute.chart, legend),
+        relativeCoveragePanel("Additions relative to this bin", group.relative, options)),
+    );
+    restoreMarks();
+  }
 
   function refresh() {
     const mark = hovered ?? focused;
@@ -260,7 +342,7 @@ export function coverageOverview(report, bins) {
       for (const point of marks.get(bin) ?? []) point.classList.add("highlighted");
       active = bin;
       panels.classList.toggle("has-highlight", bin !== undefined);
-      statusLabel.textContent = bin ?? initial;
+      statusLabel.textContent = bin === undefined ? initial : `Highlighted bin · ${bin}`;
       statusLabel.title = bin ?? "";
       statusLabel.classList.toggle("info", bin !== undefined);
       const count = plotted.get(bin)?.addedCount;
@@ -268,18 +350,32 @@ export function coverageOverview(report, bins) {
       statusCount.textContent = count === undefined ? "" : `${num(count)} selected ${count === 1 ? "addition" : "additions"}`;
     }
     if (mark === tooltipMark) return;
-    if (pointDetails.has(tooltipMark)) pointDetails.get(tooltipMark).tooltip.hidden = true;
-    if (pointDetails.has(mark)) placeTooltip(mark, pointDetails.get(mark));
+    const previous = pointDetails.get(tooltipMark);
+    if (previous) {
+      previous.tooltip.hidden = true;
+      markContig(previous, "point-in-focus", false);
+    }
+    const point = pointDetails.get(mark);
+    if (point) {
+      markContig(point, "point-in-focus", true);
+      placeTooltip(mark, point);
+    }
     tooltipMark = mark;
   }
 
-  function select(bin) {
+  function select(bin, point) {
+    const changedBin = bin !== selected;
     buttons.get(selected)?.setAttribute("aria-pressed", "false");
     selected = bin;
     buttons.get(selected)?.setAttribute("aria-pressed", "true");
+    markContig(selectedPoint, "point-pinned", false);
+    selectedPoint = point;
+    if (changedBin) showBinPlots(bin);
+    else markContig(selectedPoint, "point-pinned", true);
     clear.hidden = selected === undefined;
     refresh();
   }
+  selection.subscribe((value) => select(value?.bin, value?.point));
 
   section.addEventListener("pointerover", (event) => {
     hovered = target(event.target);
@@ -306,17 +402,17 @@ export function coverageOverview(report, bins) {
       hovered = focused = null;
       summary.focus();
     }
-    select(selected === bin ? undefined : bin);
+    selection.toggle(bin, pointDetails.get(mark));
   });
   clear.addEventListener("click", () => {
-    select(undefined);
+    selection.clear();
     summary.focus();
   });
   section.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     picker.open = false;
     hovered = focused = null;
-    select(undefined);
+    selection.clear();
     summary.focus();
   });
   return section;

@@ -1,4 +1,5 @@
 export const methods = {
+  ensemble_v07: ["Three-classifier rank ensemble", "Shared full eligible pool", "Combined rank score"],
   cosine: ["Length-weighted DNABERT-S centroid", "Full eligible pool", "Cosine similarity"],
   kmers: ["Composition and coverage HGB", "Composition shortlist", "Classifier score"],
   dnabert_s: ["DNABERT-S, composition and coverage HGB", "Composition shortlist", "Classifier score"],

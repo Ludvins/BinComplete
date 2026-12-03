@@ -129,6 +129,7 @@ export function mergeReports(inputs) {
   const bins = [];
   const byBin = new Map();
   const byProposal = new Map();
+  const datasetByBin = new Map();
   for (const [dataset, rows] of datasetBins) {
     const selectedDonors = new Map();
     for (const { row, proposals, name } of rows.values()) {
@@ -149,6 +150,7 @@ export function mergeReports(inputs) {
       };
       bins.push(merged);
       byBin.set(id, merged);
+      datasetByBin.set(id, dataset);
       for (const proposal of merged.proposals) byProposal.set(proposal.id, { ...proposal, recipient: id });
     }
   }
@@ -171,6 +173,6 @@ export function mergeReports(inputs) {
     rna_summary: inputs.some(({ data }) => data.rna_summary) ? totals.rna_summary : undefined,
     synthetic: inputs.every(({ data }) => data.synthetic), sourceReports, methodArtifacts,
     uncheckedCheckm2Settings: inputs.some(({ data }) => data.uncheckedCheckm2Settings),
-    byBin, byProposal, proposals: [...byProposal.values()],
+    byBin, byProposal, datasetByBin, proposals: [...byProposal.values()],
   };
 }

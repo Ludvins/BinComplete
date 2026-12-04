@@ -272,12 +272,34 @@ def preflight(config: str | Path) -> dict[str, Any]:
             if not info["candidate_contigs"]:
                 warnings.append(f"{name}: no unassigned donor contigs; proposals cannot add contigs")
             if name == document["training"]:
+                singleton_count = sum(len(members) == 1 for members in info["bins"].values())
+                ensemble = document.get("ensemble")
+                if singleton_count and ensemble and ensemble["synthetic_cuts"]:
+                    supplied = (info["embedding"] or {}).get("provider") != "frozen_local"
+                    configured = methods[1]["recipe"]["v07"].get("fragment_encoder")
+                    if supplied and configured is None:
+                        warnings.append(
+                            f"{name}: add ensemble.fragment_encoder with the compatible local encoder "
+                            "to enable synthetic cuts for the embedding classifiers"
+                        )
+                        if not sources:
+                            errors.append(f"{name}: single-contig-only training needs a fragment encoder")
+                    if supplied and configured is not None:
+                        from .representations.dna import local_contract
+
+                        space, _ = local_contract(configured["path"], configured["options"])
+                        if info["embedding"] is not None and space != info["embedding"]["space"]:
+                            errors.append(f"{name}: fragment encoder space differs from the supplied vectors")
                 for row in methods:
                     scorer = row["recipe"]["scorer"]
-                    if row["method"] != "cosine" and len(groups) < 2:
+                    v07 = row["recipe"].get("v07")
+                    if v07 is not None and not v07.get("synthetic_cuts", True) and not sources:
                         errors.append(
-                            f"{row['id']}: training needs at least two unrelated multi-contig groups"
+                            f"{row['id']}: synthetic cuts disabled and no multi-contig training sources"
                         )
+                    method_groups = set(info["groups"].values()) if "v07" in row["recipe"] else groups
+                    if row["method"] != "cosine" and len(method_groups) < 2:
+                        errors.append(f"{row['id']}: training needs at least two unrelated source groups")
                     if (
                         scorer["name"] == "set_model"
                         and scorer["params"].get("validation_fraction", 0.2)
@@ -320,6 +342,12 @@ def preflight(config: str | Path) -> dict[str, Any]:
         if scorer["name"] == "set_model":
             dependencies.add("torch")
             devices.add(scorer["params"].get("device", "cpu"))
+    for row in methods:
+        v07 = row["recipe"].get("v07", {})
+        fragments = v07.get("fragment_encoder")
+        if fragments and v07.get("synthetic_cuts", True) and row["method"] != "kmers":
+            dependencies.update({"torch", "transformers", "einops"})
+            devices.add(fragments["options"].get("device", "cpu"))
     for name, info in inspected.items():
         embedding = info["embedding"] or {}
         if embedding.get("provider") in {"frozen_local"}:

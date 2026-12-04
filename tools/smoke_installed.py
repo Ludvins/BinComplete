@@ -15,6 +15,9 @@ from pathlib import Path
 
 import numpy as np
 
+LEGACY_METHODS = {"cosine", "kmers", "dnabert_s", "single", "hgb_full_pool", "logistic_full_pool"}
+ENSEMBLE_METHODS = {"kmers", "hgb_full_pool", "logistic_full_pool"}
+
 
 def command(*arguments: str) -> None:
     environment = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", LOKY_MAX_CPU_COUNT="2")
@@ -103,15 +106,25 @@ def smoke(output: Path) -> dict:
         command("experiment", "--config", str(config))
         assert before == status.read_bytes(), "Completed experiment should resume without fitting"
         summary = json.loads((work / "results/summary.json").read_text())
-        assert summary["status"] == "SUCCEEDED" and len(summary["methods"]) == 6
-        for row in summary["methods"].values():
+        assert summary["status"] == "SUCCEEDED"
+        expected_methods = LEGACY_METHODS if seed == 19 else ENSEMBLE_METHODS
+        assert set(summary["methods"]) == expected_methods
+        assert all(row["status"] == "SUCCEEDED" for row in summary["methods"].values())
+        if seed == 19:
+            assert "ensemble" not in summary
+            outputs = summary["methods"].values()
+        else:
+            assert summary["ensemble"]["method"] == "ensemble_v07"
+            assert summary["assessment_priority"]["strategy"] == "size_balanced_weakest_donor"
+            outputs = [summary["ensemble"]]
+        for row in outputs:
             proposals = json.loads((Path(row["proposals"]) / "proposals.json").read_text())
             assert proposals["search"]["name"] == "expanded_ranked_alternatives"
             assert max(value["proposals"] for value in proposals["coverage"].values()) <= 128
         populations.append(
             {
                 "seed": seed,
-                "methods_succeeded": 6,
+                "methods_succeeded": len(expected_methods),
                 "resume_verified": True,
                 "configuration": "standalone" if seed == 19 else "global_defaults",
             }

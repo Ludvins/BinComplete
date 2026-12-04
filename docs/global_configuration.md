@@ -65,10 +65,11 @@ bincomplete experiment --config runs/sampleA/experiment.json
 
 Initialization creates the experiment directory, `experiment.json` dataset
 declaration and `README.txt`; the run creates its `results/` subdirectory. It
-inherits enabled methods, encoder options, shared cache and method settings. It
-does not download anything. Methods execute sequentially; embeddings are computed
-once per dataset or reused from an exact compatible cache. Five models fit from
-original memberships when all six methods are enabled; cosine is analytic.
+inherits the preset, encoder options, shared cache and method settings.
+The compact default is the [v0.7 ensemble](v07_replay.md), which fits three
+classifiers on original memberships. Embeddings are computed once per dataset
+or reused from a compatible bundle or cache. In the legacy six-method preset,
+five methods train and cosine is analytic.
 If no recipient list is supplied, proposals cover all supplied bins.
 Add `init --recipients incomplete_bins.txt` for
 a fixed subset. No quality table is used as training supervision.
@@ -125,12 +126,18 @@ The generated global file exposes these sections:
 | Section | Controls |
 | --- | --- |
 | `encoder_path`, `device`, `cache` | Local weights, numerical device, reusable representation cache |
-| `enabled_methods` | Explicit subset of the supported six methods |
+| `preset` | `ensemble_v07` by default, or `standard_v1` for legacy runs |
+| `enabled_methods` | The three ensemble classifiers by default. Choose a subset of the six profiles for independent runs. |
 | `[resources]` | Threads, working-memory budget, cache ceiling, scoring block size |
 | `[encoder]` | Windows, token limit, strands, precision, batch size and vector storage |
 | `[retriever]` | Candidate shortlist size, minimum length and coverage/length eligibility |
 | `[search]` | Proposal cap, singleton depth and prefix-boundary alternatives |
 | `[methods.NAME...]` | Classifier, attention and other supported per-method overrides |
+
+To use all six legacy profiles by default, set `preset = "standard_v1"` and
+remove the `enabled_methods` line from the generated global file. An explicit
+`enabled_methods` list takes precedence over the preset's method list.
+Use `bincomplete config show --resolved` to check the resulting methods.
 
 Standard defaults are two numerical threads, a 6 GiB allocation budget, a 10 GiB
 rebuildable-cache ceiling and 4,096-row scoring blocks. The allocation budget is
@@ -178,7 +185,7 @@ Measured **coverage depth is input data** for each dataset. `coverage_fold` is a
 candidate eligibility setting; it does not replace observed coverage means or
 variances.
 
-Resolution order is: built-in `standard_v1` preset, shared global settings,
+Settings resolve from the built-in preset, shared global settings,
 global per-method settings, then explicit per-experiment method settings. A
 compact experiment may override resource limits or its device. Every run saves
 the fully resolved recipes, global file hash, inputs and source identities.

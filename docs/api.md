@@ -8,7 +8,10 @@ defaults](architecture.md#resource-and-artifact-boundaries) and [portable recipe
 
 ## Artifact flow
 
-This example assumes a successful standard six-method run with the default
+For a default [v0.7 ensemble](v07_replay.md) run, open the combined proposal
+artifact at `summary["ensemble"]["proposals"]`.
+
+The example below assumes a successful legacy six-method run with the default
 configured ID `hgb_full_pool`. With a method subset or custom IDs, inspect
 `summary["methods"]` and choose a successful entry containing a `proposals` path;
 summary keys are configured method IDs, not always profile names.

@@ -1,7 +1,7 @@
 # One-command experiments
 
 
-For the recommended compact six-method workflow, use
+For the recommended compact ensemble workflow, use
 [shared configuration](global_configuration.md). Initialize each dataset with
 `bincomplete init --input-root ... --output ...` or explicit generic input flags.
 Alternatively, copy the compact schema-2 example
@@ -15,7 +15,7 @@ bincomplete experiment --config experiment.toml
 
 Compact schema-2 experiments are the recommended interface: `init --input-root`
 or generic `init --assembly ... --bins ... --coverage ...` inherit global settings,
-select all six by default and stop on errors. Run `preflight --config FILE` first.
+select the three-classifier [v0.7 ensemble](v07_replay.md) by default and stop on errors. Run `preflight --config FILE` first.
 See [generic examples](generic_workflow.md) and [global configuration](global_configuration.md).
 
 For a self-contained **schema-1** recipe with explicit per-method settings, use
@@ -30,10 +30,9 @@ override is relative to the current working directory.
 
 Schema 1 explicitly selects methods, settings, training/evaluation datasets,
 optional recipients and the common resource policy; it ignores ambient globals.
-Schema 2 inherits shared settings and the enabled global methods when omitted.
-The shipped compact example therefore uses all six methods only when the shared
-configuration enables all six. Its input/output paths are explicit, but its
-method settings are not self-contained.
+Schema 2 inherits shared settings when omitted. Set the preset to
+`standard_v1` to use the legacy six-method run. Compact configurations keep
+input and output paths explicit and resolve their method settings at runtime.
 All resolved method settings and the input/configuration/code identities are
 frozen in `experiment.json` and the individual model artifacts.
 

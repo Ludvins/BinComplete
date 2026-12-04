@@ -67,7 +67,7 @@ def _main(argv: list[str] | None = None) -> int:
         "methods", help="List the six algorithms, accepted names and stored profile IDs"
     )
     catalogue.add_argument("--json", action="store_true", help="Write a machine-readable method catalogue")
-    initializer = commands.add_parser("init", help="Create the standard portable six-method experiment")
+    initializer = commands.add_parser("init", help="Create a portable experiment configuration")
     initializer.add_argument("--output", type=Path, required=True)
     initializer.add_argument("--device", choices=["cpu", "cuda", "cuda:0"], default="cuda:0")
     initializer.add_argument("--embedding-mode", choices=["supplied", "encode"], default="supplied")
@@ -229,6 +229,9 @@ def _main(argv: list[str] | None = None) -> int:
     assessment.add_argument("--output", type=Path, required=True)
     assessment.add_argument("--mode", choices=("greedy", "full"), required=True)
     assessment.add_argument("--max-rounds", type=int)
+    assessment.add_argument(
+        "--top-per-bin", type=int, help="In full mode, assess only the first N distinct constructions per bin"
+    )
     assessment.add_argument("--reuse-from", type=Path)
     assessment.add_argument("--memory-gib", type=float, default=4.0)
     exporter = commands.add_parser("export", help="Materialize selected FASTAs once")
@@ -257,6 +260,7 @@ def _main(argv: list[str] | None = None) -> int:
                 args.output,
                 mode=args.mode,
                 max_rounds=args.max_rounds,
+                top_per_bin=args.top_per_bin,
                 reuse_from=args.reuse_from,
                 memory_gib=args.memory_gib,
             )
@@ -346,10 +350,13 @@ def _main(argv: list[str] | None = None) -> int:
             view = {"configuration": values, "provenance": provenance}
             if args.resolved:
                 from .core import build
-                from .methods import recipe
+                from .methods import V07_METHODS, recipe
 
                 limits = ResourceLimits(**values["resources"])
                 settings = method_defaults(values)
+                if values["preset"] == "ensemble_v07" and set(values["enabled_methods"]) == set(V07_METHODS):
+                    for method in V07_METHODS:
+                        settings[method]["v07"] = {"gc_feature": True}
                 view["method_recipes"] = {
                     method: recipe(method, limits, settings[method]) for method in values["enabled_methods"]
                 }

@@ -8,7 +8,7 @@ import math
 from collections import defaultdict
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 import numpy as np
 
@@ -16,6 +16,7 @@ from .artifacts import read, sha
 from .data import Dataset
 from .engine import ProposalArtifact
 from .experiments.comparison import compare_proposals
+from .features.gc import gc_fraction
 from .report_quality import number, table, text_field
 from .resources import ResourceLimits
 
@@ -29,6 +30,8 @@ class Donor(TypedDict):
     depth_variance: float | None
     score: float
     rank: int
+    classifier_scores: NotRequired[dict[str, float]]
+    classifier_ranks: NotRequired[dict[str, float]]
 
 
 def _array(path: Path, stack: ExitStack) -> Any:
@@ -58,6 +61,16 @@ def attach_donors(
                 with ExitStack() as ranking:
                     rows = _array(folder / "rows.npy", ranking)
                     scores = _array(folder / "scores.npy", ranking)
+                    components = manifest.get("model_components", [])
+                    if components:
+                        columns = [part["method"] for part in components]
+                        raw_scores = _array(folder / "component_scores.npy", ranking)
+                        raw_ranks = _array(folder / "component_ranks.npy", ranking)
+                        if raw_scores.shape != raw_ranks.shape or raw_scores.shape != (
+                            len(rows),
+                            len(columns),
+                        ):
+                            raise ValueError("Invalid saved classifier rankings")
                     order = np.lexsort((names[rows], -scores))
                     required = {name for row in records for name in row["added"]}
                     donors: dict[str, Donor] = {}
@@ -75,6 +88,13 @@ def attach_donors(
                             "score": float(scores[index]),
                             "rank": rank,
                         }
+                        if components:
+                            donors[name]["classifier_scores"] = dict(
+                                zip(columns, map(float, raw_scores[index]), strict=True)
+                            )
+                            donors[name]["classifier_ranks"] = dict(
+                                zip(columns, map(float, raw_ranks[index]), strict=True)
+                            )
                         if len(donors) == len(required):
                             break
                 for row in records:
@@ -160,13 +180,12 @@ def contig_evidence(
             digest = hashlib.sha256(sequence).hexdigest()
             if digest != hashes[index].decode():
                 raise ValueError(f"Assembly sequence changed after preparation: {name}")
-            gc = sequence.count(b"G") + sequence.count(b"C")
-            canonical = gc + sequence.count(b"A") + sequence.count(b"T")
+            gc = gc_fraction(sequence)
             metadata[name] = (
                 {
                     "length_bp": len(sequence),
                     "mean_depth": float(coverage[index, 0]),
-                    "gc_fraction": gc / canonical if canonical else None,
+                    "gc_fraction": gc if math.isfinite(gc) else None,
                 },
                 digest,
             )
@@ -188,6 +207,14 @@ def contig_evidence(
 
 
 def _model_details(manifest: dict[str, Any]) -> dict[str, Any]:
+    if "model_components" in manifest:
+        return {
+            "classifier_details": {
+                part["method"]: _model_details(part).get("training", {})
+                for part in manifest["model_components"]
+            },
+            "score_kind": manifest["score_kind"],
+        }
     root = Path(manifest["model"])
     if not (root / "complete.json").is_file():
         return {}

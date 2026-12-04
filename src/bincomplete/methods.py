@@ -8,6 +8,7 @@ from typing import Any
 
 from .resources import ResourceLimits
 
+V07_METHODS = ("kmers", "hgb_full_pool", "logistic_full_pool")
 METHODS = ("kmers", "dnabert_s", "single", "cosine", "hgb_full_pool", "logistic_full_pool")
 
 METHOD_ALIASES = {
@@ -195,6 +196,7 @@ def recipe(method: str, limits: ResourceLimits, settings: dict[str, Any] | None 
         "training",
         "validation",
         "preprocessing",
+        "v07",
     }
     for key, value in normalize_settings(settings or {}).items():
         if key not in allowed:
@@ -203,6 +205,24 @@ def recipe(method: str, limits: ResourceLimits, settings: dict[str, Any] | None 
             if type(value) is not int:
                 raise ValueError("seed must be an integer")
             spec[key] = value
+        elif key == "v07":
+            if (
+                requested_method not in V07_METHODS
+                or not isinstance(value, dict)
+                or set(value) - {"gc_feature", "fragment_encoder", "synthetic_cuts"}
+                or any(type(value.get(name, True)) is not bool for name in ("gc_feature", "synthetic_cuts"))
+            ):
+                raise ValueError("Invalid v0.7 classifier settings")
+            encoder = value.get("fragment_encoder")
+            if encoder is not None and (
+                not isinstance(encoder, dict)
+                or set(encoder) != {"path", "options"}
+                or not isinstance(encoder["path"], str)
+                or not encoder["path"]
+                or not isinstance(encoder["options"], dict)
+            ):
+                raise ValueError("Fragment encoder needs a local path and options")
+            spec["v07"] = deepcopy(value)
         elif key == "preprocessing":
             if not isinstance(value, dict) or set(value) - {"composition", "coverage_dtype"}:
                 raise ValueError("Invalid preprocessing settings")
@@ -272,4 +292,12 @@ def recipe(method: str, limits: ResourceLimits, settings: dict[str, Any] | None 
         or not isinstance(masker.get("params", {}), dict)
     ):
         raise ValueError("Invalid validation masker")
+    if "v07" in spec:
+        spec["profile_version"] = 7
+        spec["pool_policy"] = "full"
+        spec["training"]["candidate_policy"] = "all_known"
+        spec["validation"]["candidate_policy"] = "all_known"
+        spec["features"]["depth"] = {"name": "depth_available"}
+        if spec["v07"].get("gc_feature", True):
+            spec["features"]["gc"] = {"name": "gc_difference", "representation": "gc"}
     return spec

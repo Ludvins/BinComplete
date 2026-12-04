@@ -6,13 +6,14 @@ Run `bincomplete demo --output demo` to test installation without weights/data.
 
 | Guide | Purpose |
 | --- | --- |
-| [Shared configuration](global_configuration.md) | Paths, device, resources and six-method defaults |
+| [Shared configuration](global_configuration.md) | Paths, device, resources and experiment presets |
+| [v0.7 ensemble and replay](v07_replay.md) | Combined ranks, GC settings, single-contig training and assessment limits |
 | [Configuration reference](configuration.md) | Supported experiment schemas and overrides |
 | [Understanding the quantities](quantities.md) | Reads, depth, sequence distances, model scores and settings explained with examples |
 | [Glossary](glossary.md) | Core, source, recipient, construction and evidence terminology |
 | [Python API and CLI index](api.md) | Public operations, argument types, return artifacts and command discovery |
 | [Input contracts](inputs.md) | FASTA, membership, coverage, groups and encoder identities |
-| [Model features and formulas](features.md) | All 16 statistics, model mapping, neural inputs and diagrams |
+| [Model features and formulas](features.md) | Ensemble and legacy feature sets, formulas, and neural inputs |
 | [Training protocol](training_protocol.md) | Original-membership labels, grouping and overlap |
 | [Experiments](experiments.md) | Artifacts, resumption and failures |
 | [External evaluation](evaluation.md) | TSV inventory, quality assessment, approvals and export |

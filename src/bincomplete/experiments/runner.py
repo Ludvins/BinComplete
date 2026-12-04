@@ -12,8 +12,10 @@ from typing import Any, Callable
 from ..artifacts import fingerprint, freeze, read, save, sha, verify_outputs
 from ..data import Dataset, prepare_dataset
 from ..engine import ModelArtifact, ProposalArtifact, fit, propose
+from ..ensemble import ENSEMBLE_METHOD, propose_ensemble
 from ..environment import environment_report
 from ..inventory import candidate_table
+from ..prioritization import ENSEMBLE_PRIORITY, PRIORITY_STRATEGY
 from ..resources import FileLock
 from .comparison import compare_proposals, write_report
 from .config import load_plan
@@ -96,7 +98,7 @@ def _stage(
     return result
 
 
-def _verify_completed(root: Path, summary: dict[str, Any]) -> None:
+def _verify_completed(root: Path, summary: dict[str, Any], *, check_fragment_inputs: bool = False) -> None:
     """Verify external inputs and every completed child, including nested outputs."""
     verified = set()
     for record in summary["datasets"].values():
@@ -110,12 +112,39 @@ def _verify_completed(root: Path, summary: dict[str, Any]) -> None:
         ):
             raise ValueError("Completed experiment dataset identity changed")
         verified.add(path)
+    encoder_hashes: dict[str, str] = {}
+    encoder_runtimes: dict[str, dict[str, Any]] = {}
     for record in summary["methods"].values():
         for field, kind in (("model", ModelArtifact), ("proposals", ProposalArtifact)):
             path = Path(record[field])
-            kind(path).manifest
+            manifest = kind(path).manifest
+            if check_fragment_inputs and field == "model" and (encoder := manifest.get("fragment_encoder")):
+                from ..pipeline.fragments import fragment_runtime
+
+                for source, expected in encoder["model_files"].items():
+                    if source not in encoder_hashes:
+                        encoder_hashes[source] = sha(Path(source))
+                    if encoder_hashes[source] != expected:
+                        raise ValueError(f"Completed experiment fragment encoder input changed: {source}")
+                device = encoder["execution"]["device"]
+                if device not in encoder_runtimes:
+                    encoder_runtimes[device] = fragment_runtime(device)
+                if encoder_runtimes[device] != manifest["runtime"]["fragment_encoder"]:
+                    raise ValueError("Completed experiment fragment encoder runtime changed")
             if sha(path / "complete.json") != record[field + "_receipt_sha256"]:
                 raise ValueError("Completed experiment method receipt changed")
+    if "ensemble" in summary:
+        record = summary["ensemble"]
+        path = Path(record["proposals"])
+        ProposalArtifact(path).manifest
+        if sha(path / "complete.json") != record["proposals_receipt_sha256"]:
+            raise ValueError("Completed experiment ensemble receipt changed")
+
+
+def assessment_artifacts(summary: dict[str, Any]) -> list[ProposalArtifact]:
+    """Resolve the actual assessment inputs for both legacy and ensemble runs."""
+    rows = [summary["ensemble"]] if "ensemble" in summary else summary["methods"].values()
+    return [ProposalArtifact(Path(row["proposals"])) for row in rows]
 
 
 def run_experiment(
@@ -179,7 +208,7 @@ def run_experiment(
                 raise ValueError("Completed experiment has a different identity")
             verify_outputs(root, receipt)
             summary = read(root / "summary.json")
-            _verify_completed(root, summary)
+            _verify_completed(root, summary, check_fragment_inputs=True)
             if progress:
                 progress({"phase": "complete", "status": "SUCCEEDED", "reused": True})
             return ExperimentArtifact(root)
@@ -241,6 +270,8 @@ def run_experiment(
             recipients = document["recipients"]
             if recipients is not None and not set(recipients) <= set(evaluation.manifest["bins"]):
                 raise ValueError("Requested recipients are absent from the evaluation bins")
+            ensemble = document.get("ensemble")
+            shared_ranking = None
             for spec in document["methods"]:
                 identifier = spec["id"]
                 record = state["methods"][identifier]
@@ -276,17 +307,25 @@ def run_experiment(
                             model,
                             evaluation,
                             recipients=recipients,
+                            _ranking_only=ensemble is not None,
+                            _shared_ranking=shared_ranking,
+                            _gc_max_delta_pp=(
+                                ensemble["gc_max_delta_pp"] if ensemble and ensemble["gc_filter"] else None
+                            ),
                             limits=limits,
                             cache=document["cache"],
                         ),
                     )
                     record.update(status="SUCCEEDED", model=str(model.path), proposals=str(proposals.path))
+                    if ensemble is not None and shared_ranking is None:
+                        shared_ranking = proposals
                 except Exception as error:
                     record.update(status="FAILED", error=f"{type(error).__name__}: {error}")
                     _persist(root, state)
                     if progress:
                         progress({"phase": "failed", "method_id": identifier, "error": record["error"]})
-                    if document["on_error"] == "stop":
+                    if document["on_error"] == "stop" or (ensemble is not None and shared_ranking is None):
+                        # Keep the first classifier as the shared pool owner across retries.
                         break
                 _persist(root, state)
             status = (
@@ -327,17 +366,34 @@ def run_experiment(
                 "execution": "sequential",
             }
             completed = {
-                identifier: ProposalArtifact(Path(row["proposals"]))
-                for identifier, row in state["methods"].items()
-                if row["status"] == "SUCCEEDED"
+                method["id"]: ProposalArtifact(Path(row["proposals"]))
+                for method in document["methods"]
+                if (row := state["methods"][method["id"]])["status"] == "SUCCEEDED"
             }
             if status == "SUCCEEDED":
+                if ensemble is not None:
+                    if progress:
+                        progress({"phase": "proposing", "method_id": ENSEMBLE_METHOD})
+                    collective = _stage(
+                        root,
+                        state,
+                        state.setdefault("ensemble", {}),
+                        Path("ensemble") / "propose",
+                        partial(propose_ensemble, list(completed.values()), evaluation, limits=limits),
+                    )
+                    summary["ensemble"] = {
+                        "method": ENSEMBLE_METHOD,
+                        "settings": ensemble,
+                        "proposals": str(collective.path),
+                        "proposals_receipt_sha256": sha(collective.path / "complete.json"),
+                    }
+                    completed = {ENSEMBLE_METHOD: collective}
                 inventory = candidate_table(list(completed.values()), root / "candidates.tsv", limits=limits)
                 summary["assessment_priority"] = {
                     "path": str(inventory),
                     "receipt_sha256": sha(inventory.with_name(inventory.name + ".json")),
                     "all_proposals_retained": True,
-                    "strategy": "size_balanced_mean",
+                    "strategy": ENSEMBLE_PRIORITY if ensemble is not None else PRIORITY_STRATEGY,
                     "first_tier_limit": 40,
                 }
             comparison = compare_proposals(completed, limits)
@@ -366,6 +422,8 @@ def run_experiment(
                     for row in summary["methods"].values()
                     for field in ("model", "proposals")
                 )
+                if "ensemble" in summary:
+                    files.append(Path(summary["ensemble"]["proposals"]) / "complete.json")
                 freeze(
                     root / "complete.json",
                     {

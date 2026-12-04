@@ -15,7 +15,7 @@ import numpy as np
 from .artifacts import fingerprint, read, sha
 from .data import Dataset
 from .engine import ProposalArtifact
-from .experiments.runner import ExperimentArtifact
+from .experiments.runner import ExperimentArtifact, assessment_artifacts
 from .export import _materialize
 from .reconcile import load_proposals
 from .resources import ResourceLimits
@@ -40,7 +40,7 @@ class Catalog:
         summary = ExperimentArtifact(experiment).manifest
         if summary["status"] != "SUCCEEDED":
             raise ValueError("Assessment requires a successful experiment")
-        artifacts = [ProposalArtifact(Path(row["proposals"])) for row in summary["methods"].values()]
+        artifacts = assessment_artifacts(summary)
         proposals, population = load_proposals(artifacts, limits=limits)
         proposal_bytes = sum(
             1024 + sum(72 + len(member) * 4 for member in row["members"]) for row in proposals.values()

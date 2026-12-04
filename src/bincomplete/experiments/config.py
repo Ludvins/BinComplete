@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import tomllib
 from dataclasses import asdict, dataclass
@@ -12,7 +13,7 @@ from ..artifacts import read, sha
 from ..core import build
 from ..data import mmlong2_inputs
 from ..defaults import expand_experiment, merge
-from ..methods import normalize_method, normalize_settings, recipe
+from ..methods import V07_METHODS, normalize_method, normalize_settings, recipe
 from ..resources import ResourceLimits
 
 PATH_INPUTS = {
@@ -127,6 +128,7 @@ def load_plan(config: str | Path, output: str | Path | None = None) -> Experimen
             "methods",
             "recipients",
             "on_error",
+            "ensemble",
         },
         "experiment",
     )
@@ -196,7 +198,9 @@ def load_plan(config: str | Path, output: str | Path | None = None) -> Experimen
     selected = raw.get("methods")
     if not isinstance(selected, list) or not selected:
         raise ValueError("Select methods explicitly; there is no implicit run-all default")
-    methods, seen, setting_files = [], set(), {}
+    methods: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    setting_files: dict[str, str] = {}
     for entry in selected:
         _keys(entry, {"method", "id", "settings"}, "method entry")
         method = normalize_method(entry.get("method"))
@@ -227,6 +231,51 @@ def load_plan(config: str | Path, output: str | Path | None = None) -> Experimen
             if spec[category] is not None:
                 build(category, spec[category])
         methods.append({"id": identifier, "method": method, "settings": settings, "recipe": spec})
+    ensemble = None
+    if "ensemble" in raw:
+        value = raw["ensemble"]
+        _keys(
+            value,
+            {"gc_feature", "gc_filter", "gc_max_delta_pp", "fragment_encoder", "synthetic_cuts"},
+            "ensemble",
+        )
+        ensemble = {
+            "gc_feature": value.get("gc_feature", True),
+            "gc_filter": value.get("gc_filter", True),
+            "gc_max_delta_pp": value.get("gc_max_delta_pp", 5.0),
+            "synthetic_cuts": value.get("synthetic_cuts", True),
+        }
+        if any(type(ensemble[key]) is not bool for key in ("gc_feature", "gc_filter")):
+            raise ValueError("GC feature and filter settings must be boolean")
+        if type(ensemble["synthetic_cuts"]) is not bool:
+            raise ValueError("synthetic_cuts must be boolean")
+        cutoff = ensemble["gc_max_delta_pp"]
+        if type(cutoff) not in (float, int) or not math.isfinite(cutoff) or not 0 <= cutoff <= 100:
+            raise ValueError("GC margin must be between 0 and 100 percentage points")
+        if (
+            len(methods) != len(V07_METHODS)
+            or {row["method"] for row in methods} != set(V07_METHODS)
+            or any("v07" not in row["recipe"] for row in methods)
+            or "ensemble" in {row["id"].casefold() for row in methods}
+        ):
+            raise ValueError("Ensemble requires one v0.7 kmers, hgb_full_pool and logistic_full_pool")
+        methods.sort(key=lambda row: V07_METHODS.index(row["method"]))
+        first = methods[0]["recipe"]
+        if first["search"]["name"] != "expanded_ranked_alternatives":
+            raise ValueError("Ensemble requires expanded_ranked_alternatives")
+        if any(row["recipe"]["v07"].get("gc_feature", True) != ensemble["gc_feature"] for row in methods):
+            raise ValueError("Ensemble classifiers must use the same GC feature setting")
+        if any(
+            row["recipe"]["v07"].get("synthetic_cuts", True) != ensemble["synthetic_cuts"] for row in methods
+        ):
+            raise ValueError("Ensemble classifiers must use the same synthetic_cuts setting")
+        for row in methods[1:]:
+            other = row["recipe"]
+            if first["search"] != other["search"] or any(
+                first["retriever"]["params"][key] != other["retriever"]["params"][key]
+                for key in ("min_length", "max_length_fraction", "coverage_fold")
+            ):
+                raise ValueError("Ensemble classifiers must use the same eligibility and search settings")
     recipients = raw.get("recipients")
     if isinstance(recipients, str):
         path = _path(recipients, base)
@@ -257,6 +306,8 @@ def load_plan(config: str | Path, output: str | Path | None = None) -> Experimen
         "recipients": recipients,
         "on_error": policy,
     }
+    if ensemble is not None:
+        document["ensemble"] = ensemble
     if defaults_provenance is not None:
         document["defaults"] = defaults_provenance
     return ExperimentPlan(document, limits)

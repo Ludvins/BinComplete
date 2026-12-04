@@ -24,6 +24,7 @@ class Episode:
     core: np.ndarray
     hidden: np.ndarray
     absent: bool = False
+    depth_available: bool = True
 
 
 @dataclass(frozen=True)

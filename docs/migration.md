@@ -2,7 +2,19 @@
 
 The package, CLI and Python namespace are `bincomplete`. Install from a source
 checkout or a built wheel, then use `bincomplete --help` or `python -m bincomplete`.
-The current beta includes six profiles and portable shared configuration.
+The current beta includes six supported profiles and portable shared configuration.
+
+## v0.7 workflow
+
+New compact schema 2 experiments default to the [three-classifier ensemble](v07_replay.md).
+Set the top-level `preset` to `standard_v1` to use the six legacy profiles in a
+compact experiment. Existing materialized schema 1 recipes and explicit method
+lists retain their configured profiles. Use a fresh output directory when changing
+presets or ensemble settings. Keep the saved recipe and receipts with prior runs.
+
+The default ensemble writes one combined proposal artifact. Read its path
+from `ensemble.proposals` in the experiment summary. Earlier independent-method
+runs continue to list their proposal artifacts under `methods`.
 
 ## Method names
 

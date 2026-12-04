@@ -26,6 +26,7 @@ nav = [
     { "Shared configuration" = "global_configuration.md" },
     { "Configuration reference" = "configuration.md" },
     { "Running experiments" = "experiments.md" },
+    { "v0.7 ensemble replay" = "v07_replay.md" },
     { "Outputs, ranking and evaluation" = "evaluation.md" },
     { "Export an inspector report" = "reporting.md" },
     { "Portable recipe" = "portable_recipe.md" },

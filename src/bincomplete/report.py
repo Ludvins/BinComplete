@@ -260,15 +260,16 @@ def _assemble(config: dict[str, Any], base: Path) -> dict[str, Any]:
         )
         by_bin[recipient].append(proposal)
 
+    evidence_settings = config.get("contig_evidence", {})
     biological, rna_source = (
         contig_evidence(
             prepared,
             dataset["bins"],
             {name: proposals[key] for name, key in selected.items() if proposals[key]["donors"]},
-            config["contig_evidence"],
+            evidence_settings,
             base,
         )
-        if "contig_evidence" in config
+        if evidence_settings is not False
         else ({}, None)
     )
     bins = []

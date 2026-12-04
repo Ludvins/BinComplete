@@ -31,9 +31,11 @@ def _priority(name: str, row: dict[str, Any]) -> tuple[int, float, float, str]:
 class Assessment:
     catalog: Catalog
     baseline: dict[str, Any]
+    top_per_bin: int | None = field(default=None, kw_only=True)
     checked: dict[str, Any] = field(default_factory=dict)
     blocked: dict[str, str] = field(init=False)
     eligible: dict[str, list[str]] = field(init=False)
+    capped_scope: set[str] | None = field(init=False)
     selected: dict[str, str] = field(default_factory=dict)
     used: set[str] = field(default_factory=set)
     cursor: Counter[str] = field(default_factory=Counter)
@@ -49,22 +51,32 @@ class Assessment:
         groups: dict[str, list[str]] = defaultdict(list)
         for key, row in sorted(self.catalog.rows.items(), key=lambda item: item[1]["priority"]):
             if row["recipient"] not in self.blocked:
-                groups[row["recipient"]].append(key)
+                group = groups[row["recipient"]]
+                if self.top_per_bin is None or len(group) < self.top_per_bin:
+                    group.append(key)
         self.eligible = {
             name: groups[name] for name in sorted(groups, key=lambda n: _priority(n, self.baseline[n]))
         }
+        self.capped_scope = (
+            {key for keys in self.eligible.values() for key in keys} if self.top_per_bin is not None else None
+        )
 
-    def add(self, manifest: dict[str, Any], results: dict[str, Any], context: str, imported: bool) -> None:
+    def add(self, manifest: dict[str, Any], results: dict[str, Any], context: str, imported: bool) -> bool:
         controls = {
             row["recipient"]: results[name] | {"rna": self.baseline[row["recipient"]]["rna"]}
             for name, row in manifest.items()
             if name.startswith("o") and row["sha256"] == self.baseline[row["recipient"]]["sha256"]
         }
+        added = False
         for name, row in manifest.items():
             if not name.startswith("c"):
                 continue
             recipient = row["recipient"]
             key = row["construction_id"]
+            if self.capped_scope is not None and key not in self.capped_scope:
+                if imported:
+                    continue
+                raise ValueError(f"Construction falls outside the per-bin assessment limit: {key}")
             if key in self.checked or recipient not in self.eligible or recipient not in controls:
                 raise ValueError(f"Repeated, ineligible or unmatched construction: {key}")
             control = controls[recipient]
@@ -81,6 +93,8 @@ class Assessment:
             }
             self.unscored += results[name]["status"] != "SCORED"
             self.imported += imported
+            added = True
+        return added
 
     def next_round(self) -> list[str]:
         keys = []
@@ -134,6 +148,8 @@ class Assessment:
             mode == "greedy" or self.blocked[recipient] in {"ORIGINAL_HQ", "BASELINE_UNSCORED"}
         ):
             return f"SKIPPED_{self.blocked[recipient]}"
+        if self.capped_scope is not None and key not in self.capped_scope:
+            return "SKIPPED_TOP_PER_BIN"
         if mode == "greedy" and recipient in self.selected:
             return "SKIPPED_REPLACED"
         if mode == "greedy" and not self.used.isdisjoint(row["members"]):
@@ -325,6 +341,7 @@ def write_summary(
             "state": status,
             "stop_reason": reason,
             "mode": mode,
+            **({"top_per_bin": state.top_per_bin} if state.top_per_bin is not None else {}),
             "policy": POLICY,
             "rounds_completed": rounds,
             "batches_completed": batches,

@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.7.0b1 (development)
+
+- Default compact experiments to a shared full-pool ensemble of 4-mer HGB, DNABERT-S HGB, and logistic regression.
+- Add a whole-contig GC difference feature and an independently configurable GC eligibility margin.
+- Train on intact one-contig cores and on artificial fragments with explicitly masked depth features.
+- Let ensemble runs disable artificial cuts independently of intact one-contig training examples.
+- Rank proposals by weakest and mean donor rank within each addition size, then interleave sizes.
+- Add `assess --mode full --top-per-bin N` for bounded full assessments with reuse from compatible larger-cap runs.
+- Export component classifier scores and ranks in report JSON, with GC and depth
+  evidence for Inspector plots.
 
 - Add `bincomplete assess` for resumable greedy and full assessment with CheckM2,
   Barrnap, and tRNAscan-SE. Export the compatible selection with `bincomplete export`.
@@ -21,7 +30,7 @@
 - Remove obsolete import aliases, environment-variable fallbacks and command
   forwarding. Use the supported BinComplete CLI and Python namespace.
 - Shorten the README introduction and move project details to a dedicated section.
-- Preserve numerical implementations and all six standard method settings.
+- Retain the six legacy profiles and their numerical settings for explicit runs.
 
 ## 0.6.9b2
 

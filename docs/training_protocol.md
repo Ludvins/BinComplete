@@ -18,12 +18,11 @@ temperature and recall, see [understanding the quantities](quantities.md#labels-
 
 Each multi-contig source supplies **episodes**: one retained nonempty core,
 hidden original members and candidate contigs with membership labels. All masks
-come from that source alone. A source with fewer than two contigs, or without
-negative sources in other groups of the current partition, cannot supply these
-supervised episodes. Unassigned assembly contigs have unknown labels and are
-not presumed negative during training.
+come from that source alone. Each episode needs negative sources in other
+groups of its partition. Unassigned assembly contigs have unknown labels and
+are excluded from the training negative population.
 
-| Standard profiles | Training masks per source with $m$ contigs | Positive candidates | Negative selection |
+| Legacy profiles | Training masks per source with $m$ contigs | Positive candidates | Negative selection |
 | --- | --- | --- | --- |
 | `kmers`, `dnabert_s` | $m$ leave-one-out episodes, then 20 length-fraction episodes; duplicate masks retained | Hidden members that survive the composition shortlist | Up to 64 hard composition-shortlist negatives plus 32 random eligible negatives |
 | `hgb_full_pool`, `logistic_full_pool` | $m$ leave-one-out episodes, then 20 count-based episodes; no absent episodes | All hidden members | Up to 64 embedding-hard negatives plus 32 random remaining negatives, without inference eligibility/shortlist filtering |
@@ -61,6 +60,30 @@ negative samples. No seed is selected using genome-quality outcomes. The saved
 example artifact records the actual core, hidden members, candidates, labels,
 group and absent flag for every episode. Use it to inspect what was fitted;
 nominal counts do not guarantee that every source contributes identical examples.
+
+## v0.7 ensemble episodes
+
+The three ensemble classifiers use intact multi-contig masks. When those masks
+contain no intact one-contig core with a positive, an extra seeded mask keeps
+one original contig visible and hides the others. Intact episodes use measured
+depth.
+
+An eligible original single-contig bin contributes up to six synthetic
+episodes. At each of 5%, 10%, and 20% of the parent length, the generator tries
+one seeded terminal cut and one seeded interior cut. The cut is the positive.
+The largest contiguous eligible flank is the visible core. Any unused flank
+stays out of the episode. Each cut and core must meet the configured length
+rules. The artifact records their parent IDs and coordinates.
+
+GC, 4-mers and, for the embedding classifiers, DNABERT-S vectors are
+recomputed on the fragment sequences. All candidates in a cut episode,
+including negatives from other sources, get six zeroed depth features and
+`depth_available=0`. These episodes skip depth-based eligibility. Intact
+examples and recruitment use measured depth and `depth_available=1`.
+Synthetic fragments stay within their source partition when there is a group
+holdout, stay out of the production donor pool, and share their parent's
+source-balanced weight. See [ensemble settings](v07_replay.md#settings) for
+encoder requirements or to disable synthetic cuts.
 
 ## Source-balanced classifier weights
 
@@ -173,10 +196,10 @@ counter increases. After six stale epochs, selection stops. A fresh full-source
 model is then initialized and trained for the selected epoch count, with the
 same configured seed. The selected count is an outcome, not a forced constant.
 
-HGB/logistic profiles need at least two unrelated multi-contig source groups.
-Their standard recipes use fixed classifier settings rather than attention's
-inner epoch selection. None of these checks is an independent-metagenome test
-or an external genome-quality evaluation.
+The ensemble requires at least two unrelated source groups and usable positive
+and negative examples for each classifier. Legacy HGB/logistic profiles need
+at least two unrelated multi-contig groups. These classifiers use fixed model
+settings. The attention profile uses the epoch selection described above.
 
 ## Application and reproducibility
 

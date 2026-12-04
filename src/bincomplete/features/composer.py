@@ -33,7 +33,7 @@ class FeatureComposer:
         )
         self.identity = fingerprint({key: spec for key, spec, _ in self.blocks})
 
-    def transform(self, core, candidates, store):
+    def transform(self, core, candidates, store, *, depth_available=True):
         core, candidates = np.asarray(core, int), np.asarray(candidates, int)
         if (
             not len(core)
@@ -44,7 +44,12 @@ class FeatureComposer:
             raise ValueError("Invalid core/candidate membership or feature leakage")
         output = np.empty((len(candidates), len(self.schema)), np.float32)
         column = 0
-        for _, spec, block in self.blocks:
+        for key, spec, block in self.blocks:
+            width = len(block.column_names())
+            if not depth_available and key in {"coverage", "depth"}:
+                output[:, column : column + width] = 0
+                column += width
+                continue
             if self.row_validator:
                 for name in references(spec).values():
                     self.row_validator(name, np.r_[core, candidates])
@@ -63,7 +68,6 @@ class FeatureComposer:
             transformed = store.cache.feature(
                 identity, lambda: block.transform(core, candidates, values, store.lengths, self.chunk_size)
             )
-            width = len(block.column_names())
             if transformed.shape != (len(candidates), width) or not np.isfinite(transformed).all():
                 raise ValueError("Feature implementation returned an invalid matrix")
             output[:, column : column + width] = transformed

@@ -33,7 +33,7 @@ lexically from its `source_proposals` object, as the assessment does.
 | Proposals, rankings and final selections | Candidate inventory and its receipt, proposal artifacts, exact approval list and reconciliation artifact. Include the final export receipt to show export status. |
 | CheckM2 before and after, including evaluated alternatives | Assessment outputs for originals and evaluated proposals with their export maps. Include completeness model, assembly statistics and other fields when present in the saved output. |
 | HQ and RNA transitions | The run's declared HQ policy and any externally supplied verdicts, plus original and proposal rRNA calls and tRNA amino acid type counts. |
-| Added contig evidence | Enable `contig_evidence` and keep the prepared assembly accessible. Supply saved per-contig RNA features for the annotation panel. |
+| Added contig evidence | Keep the prepared assembly accessible for the default GC and depth plots. Supply saved per-contig RNA features for the annotation panel. |
 | Sequence viewer | Open the matching local uncompressed FASTA in the browser after loading the report. |
 
 Save the following example as `report.json` and adjust its paths. Input paths
@@ -78,10 +78,19 @@ current directory and must be new and outside completed artifact directories.
 bincomplete report --config report.json --output bincomplete-report.json
 ```
 
+For the [v0.7 ensemble](v07_replay.md), use the experiment's `candidates.tsv`
+and the single proposal directory listed at `ensemble.proposals` in
+`summary.json`. Its donor records carry `classifier_scores` and
+`classifier_ranks` for `kmers`, `hgb_full_pool` and `logistic_full_pool`, when
+available. Component scores are stored in the JSON. Inspector displays the
+component ranks, which compare donors within each classifier's eligible pool
+for that recipient. The proposal's priority gives its position in the combined
+queue for the bin.
+
 - Use a version 2 candidate inventory with its adjacent `candidates.tsv.json`
   receipt. List the same proposal artifact directories, in the order passed to
-  `candidates`. For a standard experiment, use the order in which the methods
-  ran. The single-method example assumes an inventory generated for that method.
+  `candidates`. For independent methods, use the order in which the methods ran.
+  The single-method example assumes an inventory generated for that method.
   If `reconcile` used a different order or subset, set `selection_proposals`
   to the ordered list used there. If it used a nondefault `--time-limit`, set
   `selection_time_limit` to that value. Supply the exact approval list used for
@@ -135,11 +144,12 @@ HQ transition as unresolved until the evidence is reconciled.
 
 ## Include added contig evidence
 
-Add `"contig_evidence": {}` to the report configuration to include a GC and
-mean-depth plot on each modified bin page. The exporter uses the prepared
-assembly and saved coverage. GC is calculated over A, C, G, and T bases.
+The report includes the data for GC and mean-depth plots on each modified
+bin page by default. The exporter uses the prepared assembly and saved
+coverage. GC is calculated over A, C, G, and T bases.
 The original-bin points include length, GC and depth. The added-contig
-records also include the sequence digest used to verify a local FASTA.
+records also include the sequence digest used to verify a local FASTA. Set
+`"contig_evidence": false` to skip this sequence-backed evidence.
 
 To show saved RNA features, add the following fields to the report
 configuration and supply the source information.
@@ -195,6 +205,20 @@ share the dataset, split, candidate-pool rules, and metric definitions.
 Record any overlap with training in the protocol. Older reports display the
 metrics they contain. Re-export from saved artifacts to include benchmark scores.
 
+## Open and combine reports
+
+Open [BinCompleteInspector](inspector.md) and use **Choose JSON files** or drop
+a report onto the welcome screen. Use **Try synthetic report** to explore the
+viewer before exporting your own report. After opening a report, select
+**Open reports** to load another set of files.
+
+Choose all the files you want to compare at once. The combined records drive
+the Overview, plots, and outcome counts. When different datasets reuse a bin
+or proposal ID, the Inspector adds a dataset number you can look up in
+**Provenance**. An invalid file or a conflict in policy, measurements, or
+selection leaves the current view open. **Methods → Method comparison**
+shows each file's saved overlap, validation, and benchmark results.
+
 ## Interpret the inspector
 
 The summary compares each recipient with its final selected construction or
@@ -212,8 +236,20 @@ Its plot includes HQ transitions with paired completeness and contamination
 measurements. The CheckM2 and RNA panels summarize modified recipient bins.
 The CheckM2 median uses the comparable pairs for each metric, and the RNA panel
 counts missing calls and differing settings as incomplete for the affected
-criterion. The method panel counts saved approved and selected proposals by
-method, pooling artifacts with the same method name.
+criterion. With complete v0.7 ranking evidence, the Overview charts each
+classifier's worst donor rank per approved or selected proposal. The HQ
+transitions table shows each classifier's median donor rank and the proposal's
+position in the bin's combined queue. Hover over a median rank to see the
+range, or select a number in **Global rank** to open the corresponding
+proposal. For reports without ranking evidence, the method panel counts
+approved and selected proposals by method.
+
+Use **Highlight a bin** or click a point in a GC and read-depth plot to open
+the bin's absolute and relative plots. Clicking its HQ transition also
+highlights the bin in the coverage plots when measurements are available.
+Expand **GC and read depth by modified bin** to compare bins on a shared depth
+scale. Hover over **Newly passed HQ criteria** marks to see before-and-after
+values, and expand **RNA checks** for individual calls.
 
 In Bins, use **Final quality → HQ and RNA pass** to require both verdicts for
 the final bin. Each bin page shows paired CheckM2 measurements, RNA evidence,
@@ -226,9 +262,14 @@ contamination side by side when measurements are available. The selected
 proposal stays at the top across sorting and pagination. Scores and ranks
 describe proposal membership and priority within a method artifact and
 recipient. Assessment, approval, selection, and final export are shown
-separately. The final export column
-refers to the reconciled output, even if other proposals were exported earlier
-for assessment.
+separately.
+
+In **Decision**, an approved alternative shows how many of its added contigs
+appear in the final selection. **Kept here** links to the selected
+proposal for the current bin. Links to other bins identify where shared
+contigs were selected. Open the alternative for each contig's placement.
+The final export column refers to the reconciled output, even if other
+proposals were exported earlier for assessment.
 
 The generated JSON includes bin and proposal identifiers, observed CheckM2
 fields, optional RNA evidence, donor-level lengths, coverage and ranking scores,

@@ -276,6 +276,62 @@ def test_greedy_round_spans_batches_and_full_reuses_evidence(assessment_run, tmp
     assert read(full / "summary.json")["imported_constructions"] == 2
 
 
+def test_full_top_per_bin_reuses_only_in_scope_constructions(assessment_run, tmp_path):
+    _, config, events, _ = assessment_run
+    config.write_text(config.read_text().replace("batch_size = 1", "batch_size = 3"), encoding="utf-8")
+    top_two = tmp_path / "top-two"
+    assert assess(assessment_run, top_two, "full", "--top-per-bin", "2") == 0
+    summary = read(top_two / "summary.json")
+    assert (summary["top_per_bin"], summary["checked_constructions"], summary["compatible_hq_gains"]) == (
+        2,
+        4,
+        2,
+    )
+    assert summary["selection"]["optimal"]
+    calls = events.read_text().splitlines().count("checkm2")
+    assert calls == 4
+
+    top_one = tmp_path / "top-one"
+    reuse = ("--reuse-from", str(top_two))
+    for _ in range(2):
+        assert assess(assessment_run, top_one, "full", "--top-per-bin", "1", *reuse) == 0
+    assert events.read_text().splitlines().count("checkm2") == calls
+    summary = read(top_one / "summary.json")
+    assert summary["state"] == "COMPLETE" and summary["stop_reason"] == "top_per_bin_complete"
+    assert summary["selection"]["optimal"]
+    assert (
+        summary["top_per_bin"],
+        summary["eligible_constructions"],
+        summary["checked_constructions"],
+        summary["imported_constructions"],
+        summary["batches_completed"],
+        summary["compatible_hq_gains"],
+    ) == (1, 2, 2, 2, 1, 1)
+    rows = table(top_one / "assessment.tsv")
+    assert {pid for row in rows if row["imported"] == "1" for pid in json.loads(row["source_proposals"])} == {
+        "a-first",
+        "b-first",
+        "duplicate",
+    }
+    assert {
+        pid
+        for row in rows
+        if row["status"] == "SKIPPED_TOP_PER_BIN"
+        for pid in json.loads(row["source_proposals"])
+    } == {"a-second", "b-fail"}
+    assert assess(assessment_run, top_one, "full", "--top-per-bin", "2", *reuse) == 2
+    assert read(top_one / "contract.json")["top_per_bin"] == 1
+    assert events.read_text().splitlines().count("checkm2") == calls
+
+
+@pytest.mark.parametrize(("mode", "limit"), [("full", "0"), ("greedy", "1")])
+def test_top_per_bin_requires_full_mode_and_positive_limit(assessment_run, tmp_path, mode, limit):
+    output = tmp_path / "invalid"
+    options = ["--max-rounds", "1"] if mode == "greedy" else []
+    assert assess(assessment_run, output, mode, "--top-per-bin", limit, *options) == 2
+    assert not output.exists()
+
+
 def test_tool_failure_resumes_numeric_checkpoint_and_rejects_changes(assessment_run, tmp_path):
     output = tmp_path / "greedy"
     _, config, events, switch = assessment_run

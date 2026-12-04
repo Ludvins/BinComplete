@@ -169,7 +169,12 @@ def write_report(path: Path, summary: dict[str, Any], comparison: dict[str, Any]
             "",
         ]
     )
-    for identifier, row in summary["methods"].items():
+    assessed = (
+        {summary["ensemble"]["method"]: summary["ensemble"] | {"status": "SUCCEEDED"}}
+        if "ensemble" in summary
+        else summary["methods"]
+    )
+    for identifier, row in assessed.items():
         if row["status"] == "SUCCEEDED":
             lines.extend(
                 [

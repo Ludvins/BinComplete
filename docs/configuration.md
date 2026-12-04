@@ -18,10 +18,13 @@ dataset before any run. [Shared configuration](global_configuration.md) describe
 }
 ```
 
-By default training and evaluation both select `sample`, all enabled six methods
-run sequentially, and failures stop dispatch. Supply `global_config` for a project
-file, `methods` for a subset, `recipients` for targets, and `on_error` to override
-the policy. Replace `memberships` with `bins` for plain bin FASTAs. Do not supply both.
+By default both training and evaluation use `sample`, compact experiments run
+the [three-classifier ensemble](v07_replay.md), and failures stop dispatch.
+Supply `global_config` for a project file, `recipients` for targets, or
+`on_error` to change the error policy. Set `preset` to `standard_v1` for the
+legacy six-method experiment. An explicit `methods` list can run independent
+profiles. Use `ensemble` to configure the GC feature, GC gate, and synthetic cuts.
+Supply either `memberships` or `bins` for plain bin FASTAs.
 For mmlong2 use `input_format: mmlong2` and `input_root` instead of generic paths.
 
 Dataset fields include assembly, bins/memberships, coverage, coverage_profile,
@@ -75,9 +78,10 @@ bincomplete experiment --config transfer/experiment.json
 ```
 
 The output is `transfer/results/report.md`. Input/configuration paths resolve
-relative to the file containing them; adjust absolute example paths for your
-host. Training needs at least four unrelated multi-contig groups when using
-default attention selection. Both datasets must use compatible feature and
+relative to the file containing them. Adjust absolute example paths for your
+host. The default ensemble needs at least two unrelated usable training groups.
+Legacy attention epoch selection needs at least four unrelated multi-contig
+groups. Both datasets must use compatible feature and
 encoder contracts, including compatible supplied-vector provenance if used.
 Cross-dataset application alone is not a claim of independent validation: report
 any biological overlap and assess proposed genomes externally. See [training](training_protocol.md).

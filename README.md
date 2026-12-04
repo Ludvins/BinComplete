@@ -3,7 +3,7 @@
 **A Python package for metagenomic bin refinement through contig recruitment.**
 
 Research beta. See the [documentation](https://ludvins.github.io/BinComplete/) to get started.
-Use [BinCompleteInspector](#inspect-completed-runs) to review a completed run. Available in [here](https://ludvins.github.io/BinComplete/inspector/).
+Review completed runs in [BinCompleteInspector](#inspect-completed-runs).
 
 BinComplete operates after an existing metagenomic binner. It learns contig
 membership from the bins that the binner produces, then uses those models to
@@ -29,8 +29,9 @@ complete genome.
    which candidates belong with the remaining members. Training bins can come from
    the same assembly as the recipient bins or a separate compatible dataset.
 3. **Refine incomplete bins.** Apply a chosen model to recipient bins and an
-   eligible candidate pool. Generate ranked alternatives while preserving each
-   recipient's original contigs.
+   eligible candidate pool. The default experiment combines three model
+   rankings and generates alternatives that retain each recipient's original
+   contigs.
 4. **Review and export.** Evaluate proposed constructions externally, reconcile
    approved proposals into a compatible selection, and export refined bins.
 
@@ -42,8 +43,8 @@ that overlap is recorded as transductive use in the output manifests.
 
 ## Installation
 
-The CPU Docker image includes the six-method runtime and the pinned DNABERT-S
-checkpoint. See the [Docker setup and examples](docs/from_scratch.md#use-docker-on-cpu).
+The CPU Docker image includes the dependencies for the v0.7 ensemble and
+legacy methods, plus the pinned DNABERT-S checkpoint. See the [Docker setup and examples](docs/from_scratch.md#use-docker-on-cpu).
 
 Requires Python 3.11 or later. From a source checkout:
 
@@ -53,8 +54,9 @@ bincomplete --help
 bincomplete demo --output demo-run
 ```
 
-The command above installs the dependencies for the standard six methods. For a
-composition-only installation use `python -m pip install -c requirements.txt .`.
+The command above installs the dependencies for the default three-classifier
+ensemble and legacy profiles. For a composition-only installation, use
+`python -m pip install -c requirements.txt .`.
 Optional dependencies can also be installed separately:
 
 ```shell
@@ -92,7 +94,7 @@ BinComplete accepts generic files independently of the upstream binner.
 | --- | --- |
 | Assembly FASTA | Contig sequences, including candidate contigs. |
 | Bin FASTA directory or membership TSV | Original contig-to-bin assignments. Supply exactly one format. |
-| Coverage table | Means for all assembly contigs; measured variance is also required by `kmers`, `dnabert_s`, `hgb_full_pool` and `logistic_full_pool`. |
+| Coverage table | Required for v0.7. The default three-classifier ensemble needs measured mean read depth and depth variance for every assembly contig, including unbinned candidates. |
 | Recipient IDs | Optional list of bins to refine, one bin ID per line. |
 | Candidate IDs | Optional list restricting the unassigned candidate pool. |
 | Related-bin groups | Optional group assignments used to exclude related sources from negative sampling and neural selection splits. |
@@ -104,7 +106,11 @@ IDs must agree with the first token in the assembly FASTA headers. See the
 [input formats and representation contracts](docs/inputs.md) for complete schemas,
 candidate restrictions, and validation rules.
 
-## Standard six-method experiment
+The ensemble uses measured depth for intact training examples and proposal
+ranking. During synthetic-cut training, it masks the derived depth features
+for every candidate in the episode.
+
+## Run the default v0.7 ensemble
 
 Configure shared model paths and numerical settings once:
 
@@ -121,12 +127,20 @@ bincomplete preflight --config runs/sampleA/experiment.json
 bincomplete experiment --config runs/sampleA/experiment.json
 ```
 
-The editable global file contains device/resources, encoder options, candidate
-retrieval and search depth, and per-method hyperparameters. The `standard_v1`
-preset supplies the six methods, including logistic regression, with the verified
-uniform 128-proposal search. On machines without weights, the explicit command
-`bincomplete models install dnabert_s` installs a pinned official checkpoint.
-Runs never download models automatically. Use `--device cpu` for a CPU variant.
+The [v0.7 ensemble](docs/v07_replay.md) scores the same eligible donors with
+`kmers` (4-mer HGB), `hgb_full_pool` (DNABERT-S HGB), and
+`logistic_full_pool` (logistic regression). It orders donors by mean classifier
+rank and builds one proposal queue per bin, interleaving proposals of different
+addition sizes. The classifiers use a GC difference feature, and the donor pool
+has an inclusive ±5 percentage-point GC margin by default. Training uses intact
+single-contig cores and can generate examples from cuts in single-contig bins.
+
+The shared configuration sets the device, encoder, resource limits, retrieval,
+search, and per-method hyperparameters. Set `"preset": "standard_v1"` in the
+compact experiment JSON to reproduce the six legacy profiles. An explicit
+method list also supports independent runs. Use `--device cpu` for a CPU
+variant. `bincomplete models install dnabert_s` installs the pinned checkpoint
+on request.
 
 See [global configuration](docs/global_configuration.md) for setup, precedence,
 hyperparameters, generic inputs and optional model installation. Flat server
@@ -146,11 +160,10 @@ The complete assembly must include unbinned candidates; bins alone are insuffici
 Mixed compressed/plain bin directories are rejected: decompress all bin FASTAs first.
 See the [generic workflow](docs/generic_workflow.md) for full examples and input requirements.
 
-The six-method workflow generates candidate memberships for external assessment.
-Proposal counts and model scores do not establish HQ gains. Assess original and
-proposed bins with the same quality criteria, reconcile compatible approvals and
-retain the resolved configuration and evidence. See [validation](docs/validation.md)
-for software support, numerical reproducibility and scientific limitations.
+Assess the original and proposed bins under the same quality criteria to
+measure HQ gains. Keep the resolved configuration and assessment evidence with
+the compatible selection. See [validation](docs/validation.md) for software
+support, numerical reproducibility and scientific limitations.
 
 ## Low-level quick start
 
@@ -176,8 +189,9 @@ and never starts training implicitly.
 
 ## Available methods
 
-Each method separates candidate eligibility, retrieval, scoring, and proposal
-generation. HGB denotes histogram gradient boosting.
+These profiles remain available for independent runs and legacy reproduction.
+The ensemble adapts three profiles to its shared pool. HGB denotes histogram
+gradient boosting.
 
 | Preferred method name | Membership scoring | Candidate retrieval |
 | --- | --- | --- |
@@ -208,9 +222,11 @@ examples as `hgb_full_pool`; quality scores do not enter training. For a fresh f
 bincomplete fit --dataset prepared --method logistic_full_pool --settings configs/fresh/logistic_full_pool.json --output logistic_model
 ```
 
-The standard experiment retains up to 1,000 candidates for shortlist methods and
-emits up to 128 distinct addition proposals per recipient. Low-level calls without
-explicit settings retain the legacy 20-proposal profile for existing scripts. Eligibility defaults require candidate
+The legacy standard experiment retains up to 1,000 candidates for shortlist
+methods and emits up to 128 distinct proposals per method and recipient. The
+v0.7 ensemble emits up to 128 distinct proposals per recipient across its three
+classifiers. Low-level calls without explicit settings retain the 20-proposal
+profile. Eligibility defaults require candidate
 contigs of at least 2,000 bp, no longer than the recipient bin, whose
 offset-adjusted depth (`mean + 0.1`) is within a factor of four of the
 length-weighted geometric mean of the core's offset-adjusted depths. See
@@ -249,11 +265,11 @@ Successful experiments write these files under the configured output directory
 
 | Output | Contents |
 | --- | --- |
-| `report.md`, `summary.json` | Method completion, model/proposal paths and recorded run settings. |
-| `comparison.json` | Shared and distinct proposed constructions across methods. |
+| `report.md`, `summary.json` | Fitted models, proposal artifacts and recorded run settings. |
+| `comparison.json` | Proposed constructions by assessment artifact and overlap across independent methods. |
 | `candidates.tsv` | All proposals, full memberships, sequence identities, scores and assessment priorities. |
 | `candidates.tsv.json` | Inventory hash, source identities, ranking strategy and tier boundary. |
-| Per-method model and proposal directories | Fitted models, saved contig rankings and proposed additions, with completion receipts. |
+| Model, ranking and proposal directories | Fitted models and contig-level scores. Ensemble runs save one combined proposal artifact with the three component ranks. |
 
 Each candidate-table row describes one proposal for one recipient. It records
 `proposal_id`, `method`, `recipient`, `construction_id`, `sequence_set_id` and
@@ -266,16 +282,15 @@ establish HQ gains.
 | `added_contig_count` | Number of contigs added to the intact original bin. |
 | `mean_added_score` | Arithmetic mean of the added contigs' saved membership scores against the original bin. |
 | `min_added_score` | Lowest of those added-contig scores. |
-| `within_size_rank` | One-based position among proposals adding the same number of contigs, ordered by decreasing mean score and then proposal ID. |
-| `priority_rank` | One-based position after taking one proposal from each addition-count group per round. |
-| `priority_strategy` | `size_balanced_mean`. |
+| `within_size_rank` | One-based position within an addition size. The ensemble sorts by worst donor rank, then mean donor rank. Legacy artifacts sort by descending mean score. |
+| `priority_rank` | One-based position after interleaving proposals from each addition size. |
+| `priority_strategy` | `size_balanced_weakest_donor` for the ensemble or `size_balanced_mean` for legacy artifacts. |
 | `assessment_tier` | First-pass tier 1 or subsequent tier 2. |
 
-For `k` added contigs with membership scores `s_1, ..., s_k`, the mean is
-`(s_1 + ... + s_k) / k`. Addition-size balancing groups proposals by their number
-of added contigs: for sizes 1, 2 and 3, take the highest-mean proposal of each size,
-then the second-highest of each, continuing through every proposal. Exhausted
-groups are skipped. Balancing uses contig counts, rather than added base pairs.
+Addition-size balancing takes the first proposal of each available size in
+ascending order, then the second of each size, and continues while proposals
+remain. The ensemble's saved combined scores encode donor order. The three
+classifier scores and ranks are available separately in the report.
 
 Ranks apply separately to each method artifact and recipient. Raw scores from
 different methods or bins are not a common calibrated scale and are not HQ
@@ -338,6 +353,9 @@ of assessment targets does not change the original-membership training labels.
 For a completed experiment, `bincomplete assess` can run installed CheckM2,
 Barrnap, and tRNAscan-SE, resume from verified checkpoints, and write a
 before-and-after report. See the [assessment setup](docs/evaluation.md#run-checkm2-and-rna-checks-with-bincomplete).
+For a bounded full assessment, `--top-per-bin N` tests the first N distinct
+constructions per eligible bin. Full mode selects a compatible set from the
+proposals that pass the declared HQ policy.
 To assess manually, export the planned proposal IDs, save externally approved
 IDs in a text file, then reconcile and export:
 
@@ -380,10 +398,12 @@ After reconciliation, prepare a configuration using the
 bincomplete report --config report.json --output bincomplete-report.json
 ```
 
-Open the resulting JSON in [BinCompleteInspector](docs/inspector.md) to review
-HQ gains and losses, saved CheckM2 and RNA assessments, and the selected and
-evaluated proposals. Report files and any FASTAs opened in the sequence viewer
-stay in the browser.
+Open the resulting JSON in [BinCompleteInspector](https://ludvins.github.io/BinComplete/inspector/)
+to review HQ transitions, classifier ranks, original and added GC and depth,
+and which contigs entered the final selection. You can open compatible reports
+together. Raw component scores are available in the exported JSON. The
+[Inspector guide](docs/inspector.md) explains the views and how combined reports
+handle matching records. Reports and local FASTAs stay in the browser.
 
 ## Python API
 

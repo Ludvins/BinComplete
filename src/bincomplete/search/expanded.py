@@ -3,7 +3,7 @@
 No recipient, contig, quality score or reference-witness input is accepted.
 """
 
-from itertools import product
+from itertools import islice, product
 
 import numpy as np
 
@@ -42,6 +42,10 @@ class ExpandedRankedAlternatives:
         self.max_added_fraction = max_added_fraction
 
     def propose(self, core, ranked, store):
+        return islice(self.options(core, ranked, store), self.max_checks)
+
+    def options(self, core, ranked, store):
+        """Yield all feasible templates so an ensemble can order them before its cap."""
         from bincomplete.search.ranked_alternatives import RankedAlternatives
 
         core, ranked = np.asarray(core, int), np.asarray(ranked, int)
@@ -70,8 +74,6 @@ class ExpandedRankedAlternatives:
                 positions = tuple(i for i in range(size) if i != removed) + (incoming,)
                 templates.append((f"prefix_{size}_drop_{removed + 1}_add_{incoming + 1}", positions))
         for name, positions in templates:
-            if emitted >= self.max_checks:
-                return
             if max(positions) >= len(ranked):
                 continue
             added = list(map(int, ranked[list(positions)]))

@@ -5,8 +5,9 @@
 BinComplete takes an assembly, measured coverage and the original bins from an
 existing binner. It uses original memberships to learn which unassigned contigs
 fit each recipient bin, then generates ranked alternatives that preserve the
-recipient's original sequences. Six standard methods provide complementary
-rankings, including an analytic cosine method that needs no classifier training.
+recipient's original sequences. The [v0.7 ensemble](v07_replay.md) combines
+rankings from 4-mer HGB, DNABERT-S HGB and logistic regression. The six legacy
+profiles remain available for independent runs and reproduction.
 
 Start with [installation and a first run](from_scratch.md). The included demo
 tests the installation using artificial data without downloading model weights:
@@ -23,6 +24,7 @@ bincomplete demo --output demo
 | Use MMLong2 outputs | [Input formats and the MMLong2 adapter](inputs.md#mmlong2-handoff) |
 | Use bins from another tool | [Generic binner workflow](generic_workflow.md) |
 | Set encoder paths, devices and resource limits | [Shared configuration](global_configuration.md) |
+| Configure the GC gate, single-contig training or ensemble replay | [v0.7 ensemble and replay](v07_replay.md) |
 | Interpret scores, priorities and proposal files | [Outputs, ranking and external evaluation](evaluation.md) |
 | Run CheckM2 and RNA checks on a completed experiment | [Resumable quality assessment](evaluation.md#run-checkm2-and-rna-checks-with-bincomplete) |
 | Review a completed run in the browser | [BinCompleteInspector](inspector.md) and [report export](reporting.md) |

@@ -92,11 +92,18 @@ def test_six_method_recipe_and_cli_include_only_selected_addition(limits, capsys
     config = tomllib.loads((folder / "configs/experiment.mmlong2.example.toml").read_text())
     from bincomplete.defaults import expand_experiment, write_defaults
 
-    # The current example inherits its six profiles from an explicit global file.
+    # The compact example inherits the default ensemble from its global file.
     # Resolve recipes without trying to discover the placeholder sample's files.
     config["global_config"] = str(write_defaults(tmp_path / "global.toml"))
     resolved, settings, _ = expand_experiment(config, folder / "configs")
-    assert {entry["method"] for entry in resolved["methods"]} == set(expected)
+    assert {entry["method"] for entry in resolved["methods"]} == {
+        "kmers",
+        "hgb_full_pool",
+        "logistic_full_pool",
+    }
+    assert resolved["ensemble"] == {}
+    legacy, _, _ = expand_experiment(config | {"preset": "standard_v1"}, folder / "configs")
+    assert {entry["method"] for entry in legacy["methods"]} == set(expected)
     assert set(settings) == set(expected)
     for method in expected:
         assert (folder / "configs/fresh" / f"{method}.json").is_file()

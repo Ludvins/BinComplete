@@ -4,7 +4,7 @@ Use Python 3.12 for the tested dependency profile. Obtain the
 [BinComplete source checkout](https://github.com/Ludvins/BinComplete) and enter its
 root directory, containing `pyproject.toml` and `requirements.txt`.
 
-Before a real six-method run, have:
+Before running the default [v0.7 ensemble](v07_replay.md), have:
 
 - The complete plain assembly FASTA, including unbinned contigs, original bin
   FASTAs or memberships, and measured coverage mean **and variance for every
@@ -13,10 +13,11 @@ Before a real six-method run, have:
 - Local DNABERT-S weights, or compatible precomputed vectors with their row IDs
   and original encoder-space manifest. The explicit installer below can obtain weights.
   Use [`bincomplete encode`](inputs.md#precomputed-dnabert-s-vectors) to compute the
-  vectors once for reuse in later runs.
-- At least four unrelated multi-contig source groups for default attention epoch
-  selection. HGB/logistic require at least two. Supply related-bin groups when
-  known; treating each bin as unrelated does not establish independence.
+  vectors once for reuse in later runs. See the [ensemble settings](v07_replay.md#settings)
+  for fragment encoding when training on synthetic cuts.
+- At least two unrelated source groups with usable training examples. Supply
+  related-bin groups when known. The legacy attention profile requires at
+  least four unrelated multi-contig groups for epoch selection.
 - Writable environment, model, cache and output locations. Clean dependencies need
   several GB of disk; the official checkpoint is about 468 MB. Standard runs use
   two numerical threads, a 6 GiB allocation budget and a 10 GiB reusable-cache

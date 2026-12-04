@@ -13,7 +13,7 @@ Run `bincomplete demo --output demo` to test installation without weights/data.
 | [Glossary](glossary.md) | Core, source, recipient, construction and evidence terminology |
 | [Python API and CLI index](api.md) | Public operations, argument types, return artifacts and command discovery |
 | [Input contracts](inputs.md) | FASTA, membership, coverage, groups and encoder identities |
-| [Model features and formulas](features.md) | All 16 statistics, model mapping, neural inputs and diagrams |
+| [Model features and formulas](features.md) | Ensemble and legacy feature sets, formulas, and neural inputs |
 | [Training protocol](training_protocol.md) | Original-membership labels, grouping and overlap |
 | [Experiments](experiments.md) | Artifacts, resumption and failures |
 | [External evaluation](evaluation.md) | TSV inventory, quality assessment, approvals and export |

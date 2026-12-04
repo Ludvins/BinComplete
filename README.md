@@ -43,8 +43,8 @@ that overlap is recorded as transductive use in the output manifests.
 
 ## Installation
 
-The CPU Docker image includes the six-method runtime and the pinned DNABERT-S
-checkpoint. See the [Docker setup and examples](docs/from_scratch.md#use-docker-on-cpu).
+The CPU Docker image includes the dependencies for the v0.7 ensemble and
+legacy methods, plus the pinned DNABERT-S checkpoint. See the [Docker setup and examples](docs/from_scratch.md#use-docker-on-cpu).
 
 Requires Python 3.11 or later. From a source checkout:
 
@@ -54,8 +54,9 @@ bincomplete --help
 bincomplete demo --output demo-run
 ```
 
-The command above installs the dependencies for the default three-classifier ensemble and legacy profiles. For a
-composition-only installation use `python -m pip install -c requirements.txt .`.
+The command above installs the dependencies for the default three-classifier
+ensemble and legacy profiles. For a composition-only installation, use
+`python -m pip install -c requirements.txt .`.
 Optional dependencies can also be installed separately:
 
 ```shell
@@ -128,9 +129,10 @@ bincomplete experiment --config runs/sampleA/experiment.json
 
 The [v0.7 ensemble](docs/v07_replay.md) scores the same eligible donors with
 `kmers` (4-mer HGB), `hgb_full_pool` (DNABERT-S HGB), and
-`logistic_full_pool`. It averages model ranks to build one proposal queue per
-bin. The classifiers use a GC difference feature, and the donor pool has an
-inclusive ±5 percentage-point GC margin by default. Training uses intact
+`logistic_full_pool` (logistic regression). It orders donors by mean classifier
+rank and builds one proposal queue per bin, interleaving proposals of different
+addition sizes. The classifiers use a GC difference feature, and the donor pool
+has an inclusive ±5 percentage-point GC margin by default. Training uses intact
 single-contig cores and can generate examples from cuts in single-contig bins.
 
 The shared configuration sets the device, encoder, resource limits, retrieval,
@@ -398,9 +400,10 @@ bincomplete report --config report.json --output bincomplete-report.json
 
 Open the resulting JSON in [BinCompleteInspector](https://ludvins.github.io/BinComplete/inspector/)
 to review HQ transitions, classifier ranks, original and added GC and depth,
-and which contigs entered the final selection. The [Inspector guide](docs/inspector.md)
-describes the plots and how to combine compatible reports. Report files and
-FASTAs opened in the sequence viewer stay in the browser.
+and which contigs entered the final selection. You can open compatible reports
+together. Raw component scores are available in the exported JSON. The
+[Inspector guide](docs/inspector.md) explains the views and how combined reports
+handle matching records. Reports and local FASTAs stay in the browser.
 
 ## Python API
 

@@ -2,11 +2,19 @@
 # v0.7 ensemble and replay
 
 New compact experiments default to `ensemble_v07`. Three classifiers score the
-same eligible donor pool. They are `kmers`, `hgb_full_pool` (DNABERT-S HGB), and
-`logistic_full_pool`. Each classifier sorts candidates by descending score and
-gives tied scores their average rank. The consensus sorts by mean rank, worst
-component rank, then contig ID. For position $r$ in a pool of $n$ donors, the
-stored combined score is $(n-r+1)/n$.
+same eligible donor pool.
+
+| Profile | Classifier and inputs |
+| --- | --- |
+| `kmers` | Histogram gradient boosting with 4-mer composition, coverage and GC features |
+| `hgb_full_pool` | Histogram gradient boosting with the same features plus DNABERT-S similarities |
+| `logistic_full_pool` | Logistic regression with the full feature set and weighted scaling |
+
+See the [feature reference](features.md#which-inputs-reach-each-model) for the
+feature counts and depth-availability indicator. Each classifier sorts donors
+by descending score and gives ties their average rank. The consensus sorts by
+mean rank, worst component rank, then contig ID. For position $r$ in a pool of
+$n$ donors, the stored combined score is $(n-r+1)/n$.
 
 ### Settings
 
@@ -57,10 +65,12 @@ enforces the configured length budget, and deduplicates memberships. Within
 each addition size, proposals with a better worst donor rank go first, followed
 by mean donor rank and proposal ID. The queue takes one proposal per available
 size in ascending order and repeats until it reaches the configured cap.
-The Inspector shows component scores and ranks alongside the proposal's
-position in that queue.
-The [report command](reporting.md) includes the original and added GC and depth
-points for each modified bin by default.
+The [report command](reporting.md) exports component scores and ranks in the
+JSON and includes original and added GC and depth points by default. The
+[Inspector](inspector.md) displays component ranks and the proposal's position
+in the combined queue. Its Overview summarizes the worst donor rank for each
+classifier and shows median donor ranks for HQ transitions when the report
+contains the ranking evidence.
 
 ### Assess the proposal queue
 

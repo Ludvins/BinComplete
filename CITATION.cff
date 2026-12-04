@@ -3,7 +3,6 @@ message: "Please cite the software version and retain the resolved configuration
 type: software
 title: BinComplete
 version: 0.7.0b1
-date-released: 2026-11-04
 authors:
   - family-names: Ortega
     given-names: Luis A.

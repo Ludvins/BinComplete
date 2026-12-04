@@ -1,12 +1,21 @@
 import { addedContigEvidence } from "./inspector-contigs.js";
-import { coverageOverview } from "./inspector-coverage.js";
+import { coverageOverview, overviewPlotSelection } from "./inspector-coverage.js";
 import { decision, isMimag, methods, pairRna, rna, trnaMinTypes } from "./inspector-data.js";
+import { donorPlacement, proposalPlacement, selectedDonorPlacements } from "./inspector-placements.js";
+import { classifierLabels, classifierRankCell, classifierRankings, classifierRankSummary } from "./inspector-rankings.js";
 import {
   basePairs, browserTable, change, column, details, el, hqBadge, link, matches, num, pageTitle,
   paired, panel, pct, pill, rnaTypes, routeTo, score, staticTable, stats, verdict, yesNo,
 } from "./inspector-ui.js";
 
 const markers = [["5S rRNA", "rrna_5s"], ["16S rRNA", "rrna_16s"], ["23S rRNA", "rrna_23s"]];
+const hqCriteria = [
+  ["completeness", "Comp.", "Completeness >90%", (value) => value > 90, pct],
+  ["contamination", "Contam.", "Contamination <5%", (value) => value < 5, pct],
+  ...markers.map(([label, field]) => [field, label.split(" ")[0], label, (value) => value === true,
+    (value) => value === null ? "Unavailable" : value ? "Detected" : "Absent"]),
+  ["trna_types", "tRNA", `tRNA ≥${trnaMinTypes} types`, (value) => value >= trnaMinTypes, num],
+];
 const qualityPairs = [["Completeness", "completeness"], ["Contamination", "contamination"]];
 const hqOptions = [["gain", "Gained HQ"], ["loss", "Lost HQ"], ["retained", "Kept HQ"], ["non_hq", "Below HQ"], ["unknown", "Unknown"]];
 const rnaOptions = [["pass", "Pass"], ["fail", "Fail"], ["unknown", "Unknown"]];
@@ -96,22 +105,27 @@ function rnaPanel(title, bin) {
 function transitionRna(bin) {
   const before = rna(bin.original);
   const after = rna(bin.final);
-  return el("div", "",
-    el("div", "", verdict(before.status), " → ", verdict(after.status),
-      ...(rnaMismatch(bin) ? [" ", pill("Different settings", "warn")] : [])),
+  const mismatch = rnaMismatch(bin);
+  const labels = { pass: "Pass", fail: "Fail", unknown: "Unknown" };
+  const transition = `${labels[before.status]} → ${labels[after.status]}`;
+  const tone = mismatch || after.status === "fail" ? "warn" : after.status === "pass" ? "good" : "";
+  const summary = el("summary", "", pill(mismatch ? "Different settings" : transition, tone));
+  summary.title = "Show 5S, 16S, 23S and tRNA results";
+  return el("details", "rna-transition", summary,
     el("div", "transition-markers",
+      ...(mismatch ? [el("span", "", transition)] : []),
       ...markers.map(([label, field]) => el("span", "", label, " ", markerPair(before[field], after[field]))),
       el("span", "", "tRNA types ", paired(before.trna_types, after.trna_types, rnaTypes))));
 }
 
-function qualityChart(report, transitions) {
+function qualityChart(report, transitions, selection) {
   if (!transitions.length) return el("p", "notice description", "No HQ gains or losses to plot.");
   const rows = transitions.filter((bin) => bin.delta.completeness != null && bin.delta.contamination != null);
   if (!rows.length) return el("p", "notice description", "None of the HQ transitions has paired completeness and contamination measurements.");
   const plot = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   plot.setAttribute("viewBox", "0 0 910 310");
   plot.setAttribute("class", "chart");
-  plot.setAttribute("role", "img");
+  plot.setAttribute("role", "group");
   plot.setAttribute("aria-label", "Original and final bin completeness and contamination for HQ gains and losses. Open circles are originals, and filled circles are final.");
   const svg = (tag, fields, label, parent = plot) => {
     const node = document.createElementNS(plot.namespaceURI, tag);
@@ -151,16 +165,135 @@ function qualityChart(report, transitions) {
     if (complete >= left) line(x(complete), y(0), x(complete), y(top), "#69829b", dashed);
     if (contamination <= top) line(x(left), y(contamination), x(100), y(contamination), "#69829b", dashed);
   }
+  const hitLines = svg("g", { "aria-hidden": "true" });
+  const marks = svg("g", {});
+  const highlight = svg("g", { "aria-hidden": "true", "pointer-events": "none" });
+  function drawTransition(parent, { x1, y1, x2, y2, color }, active = false) {
+    svg("line", { x1, y1, x2, y2, stroke: color, "stroke-width": active ? 3 : 1,
+      opacity: active ? 1 : .65, "pointer-events": "none" }, undefined, parent);
+    svg("circle", { cx: x1, cy: y1, r: active ? 6.5 : 5, fill: "white", stroke: color,
+      "stroke-width": active ? 2 : 1 }, undefined, parent);
+    svg("circle", { cx: x2, cy: y2, r: active ? 5.5 : 3.5, fill: color,
+      ...(active ? { stroke: "white", "stroke-width": 1.5 } : {}) }, undefined, parent);
+  }
+  function drawEndpointLabels({ x1, y1, x2, y2, original, final }) {
+    const width = 151, height = 58, gap = 10;
+    const minX = x(left), maxX = x(100) - width;
+    const minY = y(top), maxY = y(0) - height;
+    const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+    const points = [[x1, y1], [x2, y2]];
+    const clear = ([boxX, boxY]) => points.every(([px, py]) =>
+      px < boxX - 6 || px > boxX + width + 6 || py < boxY - 6 || py > boxY + height + 6);
+    const corners = [[minX, minY], [maxX, minY], [minX, maxY], [maxX, maxY]];
+    const choices = (px, py) => [
+      [px - width / 2, py - height - gap], [px - width / 2, py + gap],
+      [px + gap, py - height / 2], [px - width - gap, py - height / 2],
+      [px - width / 2, py - 2 * (height + gap)], [px - width / 2, py + height + 2 * gap],
+      ...corners,
+    ].map(([bx, by]) => [clamp(bx, minX, maxX), clamp(by, minY, maxY)]).filter(clear);
+    const separate = ([ax, ay], [bx, by]) => Math.abs(ax - bx) >= width + 4 || Math.abs(ay - by) >= height + 4;
+    const finalChoices = choices(x2, y2);
+    const originalBox = choices(x1, y1).find((box) => finalChoices.some((other) => separate(box, other)));
+    const finalBox = finalChoices.find((box) => separate(originalBox, box));
+    for (const [[bx, by], title, quality] of [[originalBox, "Original", original], [finalBox, "Final", final]]) {
+      const label = svg("g", { class: "transition-label" }, undefined, highlight);
+      svg("rect", { x: bx, y: by, width, height, rx: 5 }, undefined, label);
+      svg("text", { x: bx + 9, y: by + 16, class: "transition-label-title" }, title, label);
+      svg("text", { x: bx + 9, y: by + 33 }, `Completeness ${pct(quality.completeness)}`, label);
+      svg("text", { x: bx + 9, y: by + 49 }, `Contamination ${pct(quality.contamination)}`, label);
+    }
+  }
+  const transitionsByBin = new Map();
+  const controls = [];
+  const pinnedInfo = el("p", "chart-caption transition-selection");
+  pinnedInfo.hidden = true;
+  pinnedInfo.setAttribute("role", "status");
+  let hovered, focused, pinned;
+  function refreshHighlight() {
+    const pointed = hovered ?? focused;
+    const active = pointed ?? pinned;
+    highlight.replaceChildren();
+    if (!active) {
+      marks.removeAttribute("opacity");
+      return;
+    }
+    marks.setAttribute("opacity", ".3");
+    if (pinned) {
+      if (pinned !== active) drawTransition(highlight, pinned, true);
+      for (const [cx, cy] of [[pinned.x1, pinned.y1], [pinned.x2, pinned.y2]]) {
+        svg("circle", { cx, cy, r: 9, fill: "none", stroke: "#117563", "stroke-width": 2 }, undefined, highlight);
+      }
+    }
+    drawTransition(highlight, active, true);
+    drawEndpointLabels(active);
+  }
+  function watchTransition(target, transition) {
+    target.addEventListener("pointerenter", () => {
+      hovered = transition;
+      refreshHighlight();
+    });
+    target.addEventListener("pointerleave", () => {
+      if (hovered === transition) hovered = undefined;
+      refreshHighlight();
+    });
+    target.addEventListener("click", () => selection.toggle(transition.id));
+  }
   for (const { id, hq_transition: transition, original, final } of rows) {
     const color = transition === "gain" ? "#1766bf" : "#a44422";
-    const group = svg("g", { "data-transition": transition });
-    svg("title", {}, `${id} · ${transition === "gain" ? "Gained HQ" : "Lost HQ"}`, group);
-    const x1 = x(original.completeness), y1 = y(original.contamination);
-    const x2 = x(final.completeness), y2 = y(final.contamination);
-    svg("line", { x1, y1, x2, y2, stroke: color, opacity: .65 }, undefined, group);
-    svg("circle", { cx: x1, cy: y1, r: 5, fill: "white", stroke: color }, undefined, group);
-    svg("circle", { cx: x2, cy: y2, r: 3.5, fill: color }, undefined, group);
+    const title = `${id} · ${transition === "gain" ? "Gained HQ" : "Lost HQ"}`;
+    const coordinates = { x1: x(original.completeness), y1: y(original.contamination),
+      x2: x(final.completeness), y2: y(final.contamination) };
+    const points = { ...coordinates, id, color, original, final };
+    transitionsByBin.set(id, points);
+    // A wider line under all the points keeps endpoints easy to pick in a dense plot.
+    const hitLine = svg("line", { ...coordinates, class: "transition-hit", stroke: "transparent", "stroke-width": 10,
+      "pointer-events": "stroke" }, undefined, hitLines);
+    svg("title", {}, title, hitLine);
+    const index = controls.length;
+    const group = svg("g", { "data-transition": transition, "data-transition-bin": id, role: "button",
+      "aria-label": title, "aria-pressed": "false", tabindex: index ? -1 : 0 }, undefined, marks);
+    controls.push(group);
+    svg("title", {}, title, group);
+    drawTransition(group, points);
+    watchTransition(hitLine, points);
+    watchTransition(group, points);
+    group.addEventListener("focus", () => {
+      if (!group.matches(":focus-visible")) return;
+      focused = points;
+      refreshHighlight();
+    });
+    group.addEventListener("blur", () => {
+      if (focused === points) focused = undefined;
+      refreshHighlight();
+    });
+    group.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        selection.toggle(id);
+      } else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+        event.preventDefault();
+        const change = ["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : 1;
+        const next = controls[(index + change + controls.length) % controls.length];
+        group.setAttribute("tabindex", "-1");
+        next.setAttribute("tabindex", "0");
+        next.focus();
+      }
+    });
   }
+  selection.subscribe((value) => {
+    pinned = transitionsByBin.get(value?.bin);
+    for (const control of controls) control.setAttribute("aria-pressed", String(control.dataset.transitionBin === pinned?.id));
+    pinnedInfo.hidden = !pinned;
+    pinnedInfo.replaceChildren();
+    if (pinned) {
+      pinnedInfo.append("Pinned bin · ", idLink("bins", pinned.id));
+      if (value.point?.row.id) pinnedInfo.append(` · ${value.point.row.id}`);
+    }
+    refreshHighlight();
+  });
+  plot.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") selection.clear();
+  });
   labels(475, 304, "Completeness (%)");
   svg("text", { x: 16, y: 139, transform: "rotate(-90 16 139)", "text-anchor": "middle" }, "Contamination (%)");
   const scroll = el("div", "chart-scroll", plot);
@@ -169,7 +302,7 @@ function qualityChart(report, transitions) {
   scroll.setAttribute("aria-label", "Quality transitions chart, scroll horizontally on narrow screens");
   const plotted = `${num(rows.length)} of ${num(transitions.length)} transitions plotted`;
   const omitted = rows.length < transitions.length ? " · Some transitions lack paired measurements" : "";
-  return el("div", "", scroll, el("p", "footnote", `○ Original · ● Final · Blue: gained HQ · Rust: lost HQ · ${plotted}${omitted}${hasThresholds ? " · Shaded: completeness and contamination cutoffs" : ""}`));
+  return el("div", "", scroll, pinnedInfo, el("p", "footnote", `○ Original · ● Final · Blue: gained HQ · Rust: lost HQ · ${plotted}${omitted}${hasThresholds ? " · Shaded: completeness and contamination cutoffs" : ""}. Click a transition to pin its bin.`));
 }
 
 function checkm2Changes(bins) {
@@ -206,7 +339,7 @@ function barAxis(maximum) {
 }
 
 function proposalOutcomes(report) {
-  const byMethod = new Map(Object.values(report.comparison?.methods ?? {})
+  const byMethod = new Map(Object.values(report.methodArtifacts ?? report.comparison?.methods ?? {})
     .map(({ method }) => [method, { approved: 0, selected: 0 }]));
   for (const proposal of report.proposals) {
     if (!byMethod.has(proposal.method)) byMethod.set(proposal.method, { approved: 0, selected: 0 });
@@ -265,41 +398,142 @@ function rnaChanges(bins) {
     el("ul", "bar-chart rna-bars", ...rows), el("div", "rna-axis", barAxis(bins.length)), barLegend(rnaSeries));
 }
 
+function hqCriteriaChanges(bin) {
+  const before = { ...bin.original, ...rna(bin.original) };
+  const after = { ...bin.final, ...rna(bin.final) };
+  return el("span", "hq-criteria-grid", ...hqCriteria.map(([field, , label, meets, format]) => {
+    const original = before[field], final = after[field];
+    const mismatch = bin.assessment_mismatches?.includes(field);
+    const comparable = !mismatch && original != null && final != null;
+    const passedBefore = comparable && meets(original);
+    const passedAfter = comparable && meets(final);
+    const newlyPassed = !passedBefore && passedAfter;
+    let detail;
+    if (mismatch) detail = "Different assessment settings";
+    else if (!comparable) detail = "Comparison unavailable";
+    else if (newlyPassed) detail = "Newly passed";
+    else if (passedAfter) detail = "Already passed before the addition";
+    else if (passedBefore) detail = "Passed before the addition and now fails";
+    else detail = "Still fails";
+    const mark = el("span", newlyPassed ? "hq-criterion newly-passed" : "hq-criterion", newlyPassed ? "✓" : "-");
+    const description = `${label} · ${format(original ?? null)} → ${format(final ?? null)} · ${detail}`;
+    mark.title = description;
+    mark.setAttribute("role", "img");
+    mark.setAttribute("aria-label", description);
+    return mark;
+  }));
+}
+
+function hqPolicyPanel(report) {
+  const description = el("p", "description", report.hq_policy.description);
+  if (!isMimag(report)) return panel("HQ policy", description);
+  const criteria = [
+    ["CheckM2 completeness", ">90%"],
+    ["CheckM2 contamination", "<5%"],
+    ["Detected rRNA", "5S · 16S · 23S"],
+    ["Distinct canonical tRNA types", `≥${trnaMinTypes}`],
+  ];
+  return panel("MIMAG policy",
+    el("dl", "hq-policy-grid", ...criteria.map(([label, value]) =>
+      el("div", "", el("dt", "", label), el("dd", "", value)))),
+    el("details", "hq-policy-details", el("summary", "", "Policy details"), description));
+}
+
+function rnaCoveragePanel(report) {
+  const evidence = report.rna_summary;
+  if (!evidence) return panel("RNA coverage", el("p", "description", "No RNA evidence bundled in this report."));
+  const { comparable_pairs: comparable, incomplete_pairs: incomplete } = evidence;
+  const total = report.summary.recipients;
+  if (!total) return panel("RNA coverage", el("p", "description", "No recipient bins."));
+  const count = `${num(comparable)} / ${num(total)}`;
+  const fill = el("span", "", "");
+  fill.style.width = `${100 * comparable / total}%`;
+  const meter = el("div", "rna-coverage-meter", fill);
+  meter.setAttribute("role", "meter");
+  meter.setAttribute("aria-label", "Comparable RNA pairs");
+  meter.setAttribute("aria-valuemin", "0");
+  meter.setAttribute("aria-valuemax", String(total));
+  meter.setAttribute("aria-valuenow", String(comparable));
+  meter.setAttribute("aria-valuetext", `${num(comparable)} of ${num(total)} recipient pairs`);
+  return panel("RNA coverage",
+    el("p", "rna-coverage-count", el("strong", "", count), el("span", "", "Comparable RNA pairs")),
+    meter,
+    el("p", incomplete ? "rna-coverage-note incomplete" : "rna-coverage-note",
+      incomplete ? `${num(incomplete)} ${incomplete === 1 ? "pair" : "pairs"} with incomplete RNA evidence` : "RNA evidence complete"));
+}
+
+function hqTransitionsTable(report, rows, hq) {
+  if (!rows.length) return panel("HQ transitions", el("p", "description", "No HQ gains or losses in this report."));
+  const proposal = (row) => selectedProposal(report, row);
+  const showRanks = rows.some((row) => proposal(row)?.method === "ensemble_v07");
+  const useCriteria = isMimag(report);
+  const rankingColumns = showRanks ? [
+    ...classifierLabels.map(([method, label]) => {
+      const summary = (row) => classifierRankSummary(proposal(row), method);
+      return column(label, (row) => summary(row)?.median, (row) => classifierRankCell(summary(row)));
+    }),
+    column("Global rank", (row) => proposal(row)?.method === "ensemble_v07" ? proposal(row).priority_rank : null,
+      (row) => {
+        const selected = proposal(row);
+        if (selected?.method !== "ensemble_v07" || selected.priority_rank == null) return "—";
+        const rank = link(num(selected.priority_rank), routeTo("proposals", selected.id));
+        rank.title = "Position in the bin’s combined proposal queue";
+        return rank;
+      }),
+  ] : [column("Proposal method", (row) => proposal(row)?.method,
+    (row) => proposal(row) ? link(proposal(row).method, routeTo("proposals", proposal(row).id)) : "—")];
+  const table = headTable("HQ transitions", [
+    binId, ...qualityPairs.map(([label, metric]) => percentPair(label, metric, true)),
+    column("RNA checks", (row) => rna(row.final).status, transitionRna, true),
+    ...rankingColumns, useCriteria ? column("Newly passed HQ criteria", (row) => row.hq_transition, hqCriteriaChanges)
+      : column(`${hq} transition`, (row) => row.hq_transition, (row) => hqBadge(row.hq_transition)),
+  ], rows);
+  const captions = [];
+  if (showRanks) captions.push("Model columns show the median added-contig rank. Hover for the range. Global rank is the proposal’s position in the bin’s combined queue.");
+  if (useCriteria) {
+    const labels = hqCriteria.map(([, short, label]) => {
+      const item = el("span", "", short);
+      item.title = label;
+      return item;
+    });
+    table.querySelector("thead th:last-child").append(el("span", "hq-criteria-grid hq-criteria-labels", ...labels));
+    captions.push("✓ marks a criterion that went from fail to pass. Hover for the before and after values.");
+  }
+  if (captions.length) table.firstElementChild.after(el("p", "chart-caption hq-rank-caption", captions.join(" ")));
+  return table;
+}
+
 export function overview(report) {
   const s = report.summary;
   const hq = reportMode(report);
-  const r = report.rna_summary;
-  const mixed = report.bins.filter((row) => row.recipient && row.assessment_mismatches?.length).length;
+  const mixed = report.bins.filter((row) => row.recipient && row.assessment_mismatches?.length
+    && !(row.uncheckedCheckm2Settings ?? report.uncheckedCheckm2Settings)).length;
   const conflicts = report.bins.filter((row) => row.recipient && (row.original.hq_conflicts?.length || row.final.hq_conflicts?.length)).length;
   const transitions = report.bins.filter((bin) => bin.recipient && ["gain", "loss"].includes(bin.hq_transition));
   const modified = report.bins.filter((bin) => bin.recipient && bin.selected_proposal_id !== null);
-  const method = (row) => {
-    const proposal = selectedProposal(report, row);
-    return proposal ? link(proposal.method, routeTo("proposals", proposal.id)) : "—";
-  };
+  const selection = overviewPlotSelection();
+  const rankings = classifierRankings(report.proposals);
+  const otherMethods = report.proposals.some((proposal) => proposal.method !== "ensemble_v07");
   return el("div", "",
     pageTitle("Bin refinement results", { badge: report.synthetic ? pill("Synthetic run", "info") : undefined }),
-    ...(mixed && !report.uncheckedCheckm2Settings ? [el("p", "notice warn audit-note", `${num(mixed)} recipient pairs have different assessment settings. Affected comparisons are withheld.`)] : []),
+    ...(mixed ? [el("p", "notice warn audit-note", `${num(mixed)} recipient pairs have different assessment settings. Affected comparisons are withheld.`)] : []),
     ...(conflicts ? [el("p", "notice warn audit-note", `${num(conflicts)} recipient pairs have conflicting MIMAG HQ evidence. Their HQ transitions are unresolved.`)] : []),
-    ...(report.uncheckedCheckm2Settings ? [el("p", "notice warn audit-note", "This report lists different CheckM2 settings and predates pairwise setting checks. Comparisons for changed bins are withheld. Regenerate the report to identify affected pairs.")] : []),
+    ...(report.uncheckedCheckm2Settings ? [el("p", "notice warn audit-note", report.sourceReports
+      ? "Some source files predate pairwise CheckM2 setting checks and list different settings. Comparisons for their changed bins are withheld."
+      : "This report lists different CheckM2 settings and predates pairwise setting checks. Comparisons for changed bins are withheld. Regenerate the report to identify affected pairs.")] : []),
     stats([["Original bins", num(s.original_bins)], ["Recipients", num(s.recipients), "", `${num(s.modified_bins)} modified`],
       ["Comparable pairs", `${num(s.comparable_pairs)} / ${num(s.recipients)}`], [`${hq} before`, num(s.original_hq)],
       [`${hq} after`, num(s.final_hq)], [`Net ${hq} change`, change(s.net_hq_change), s.net_hq_change > 0 ? "positive" : "",
         s.hq_gains == null ? "No comparable HQ pairs" : `${num(s.hq_gains)} gains · ${num(s.hq_losses)} losses`]]),
-    el("div", "split", panel("HQ transitions plot", qualityChart(report, transitions)), el("div", "stack overview-sidebar",
-      panel(isMimag(report) ? "MIMAG policy" : "HQ policy", el("p", "description", report.hq_policy.description),
-        ...(isMimag(report) ? [el("p", "description notice", `5S, 16S and 23S rRNA · ≥${trnaMinTypes} distinct tRNA amino acid types`)] : [])),
-      panel("RNA coverage", el("p", "description", r ? `${num(r.comparable_pairs)} / ${num(s.recipients)} comparable RNA pairs` : "No RNA evidence bundled in this report."),
-        ...(r ? [el("p", "description notice warn", `${num(r.incomplete_pairs)} recipient pairs with incomplete RNA evidence`)] : [])),
+    el("div", "split", panel("HQ transitions plot", qualityChart(report, transitions, selection)), el("div", "stack overview-sidebar",
+      hqPolicyPanel(report),
+      rnaCoveragePanel(report),
       checkm2Changes(modified))),
-    coverageOverview(report, modified),
-    el("div", "split equal overview-outcomes", proposalOutcomes(report), rnaChanges(modified)),
-    transitions.length
-      ? headTable("HQ transitions", [binId, ...qualityPairs.map(([label, metric]) => percentPair(label, metric, true)),
-        column("RNA checks", (row) => rna(row.final).status, transitionRna, true),
-        column("Proposal method", (row) => selectedProposal(report, row)?.method, method),
-        column(`${hq} transition`, (row) => row.hq_transition, (row) => hqBadge(row.hq_transition))], transitions)
-      : panel("HQ transitions", el("p", "description", "No HQ gains or losses in this report.")),
+    coverageOverview(report, modified, selection),
+    ...(rankings && otherMethods ? [rankings] : []),
+    el("div", rankings && !otherMethods ? "split ranking-outcomes overview-outcomes" : "split equal overview-outcomes",
+      rankings && !otherMethods ? rankings : proposalOutcomes(report), rnaChanges(modified)),
+    hqTransitionsTable(report, transitions, hq),
   );
 }
 
@@ -518,6 +752,7 @@ export function binDetail(report, bin) {
     ? disclosure(title, comparisonTable(title, fields.map((field) => compare(...field))))
     : disclosure(`${title} · Unavailable in report`, el("p", "chart-caption", `This report has no saved ${title.toLowerCase()} for the bin.`));
   const selected = bin.proposals.find((row) => row.selected);
+  const placements = selectedDonorPlacements(report, bin.id);
   const proposalQuality = qualityPairs.map(([label, metric]) => {
     const original = bin.original[metric];
     const measured = (row) => row.assessed ? row.quality[metric] : null;
@@ -528,10 +763,11 @@ export function binDetail(report, bin) {
   });
   const columns = [column("Method", (row) => row.method, (row) => link(row.method, routeTo("proposals", row.id))), ...proposalRanks,
     column("Added", (row) => row.added_bp, (row) => `${contigCount(row.added_contig_count)} · ${bases(row.added_bp)}`),
-    ...proposalQuality, column("Decision", decision, status)];
+    ...proposalQuality, column("Decision", decision, (row) => row.approved && !row.selected
+      ? el("div", "", status(row), proposalPlacement(row, bin.id, placements)) : status(row))];
   return el("div", "", pageTitle(bin.id, { breadcrumb: link("Bins", "#bins"), badge: bin.recipient ? hqBadge(bin.hq_transition) : pill("Outside recipient set") }),
     ...hqConflict(bin.original, "Original bin"), ...hqConflict(bin.final, "Final bin"),
-    ...(bin.assessment_mismatches?.length ? [el("p", "notice warn audit-note", report.uncheckedCheckm2Settings
+    ...(bin.assessment_mismatches?.length ? [el("p", "notice warn audit-note", (bin.uncheckedCheckm2Settings ?? report.uncheckedCheckm2Settings)
       ? "This report predates pairwise CheckM2 setting checks. Comparisons for this changed bin are withheld."
       : `Different assessment settings for ${bin.assessment_mismatches.map((field) => assessmentLabels[field]).join(", ")}. Affected comparisons are withheld.`)] : []),
     el("div", "trio bin-summary", binQualityPanel(bin), binRnaPanel(bin), selectedProposalPanel(selected)),
@@ -575,13 +811,16 @@ export function proposalDetail(report, item) {
     column("Mean depth", (row) => row.mean_depth, (row) => `${num(row.mean_depth)}×`), column("Depth variance", (row) => row.depth_variance, (row) => num(row.depth_variance)),
     column(item.method === "ensemble_v07" ? "Combined rank score" : "Membership score",
       (row) => row.score, (row) => score(row.score)), column("Donor rank", (row) => row.rank)];
-  if (item.method === "ensemble_v07") {
-    for (const [method, label] of [["kmers", "4-mers"], ["hgb_full_pool", "DNABERT-S"],
-      ["logistic_full_pool", "Logistic"]]) {
+  for (const [method, label] of classifierLabels) {
+    if (item.donors?.some((row) => Number.isFinite(row.classifier_ranks?.[method]))) {
       columns.push(column(label, (row) => row.classifier_ranks?.[method],
-        (row) => row.classifier_ranks?.[method] === undefined ? "—"
-          : `#${row.classifier_ranks[method]} · ${score(row.classifier_scores?.[method])}`));
+        (row) => num(row.classifier_ranks?.[method])));
     }
+  }
+  if (item.approved && !item.selected && item.donors?.length) {
+    const placements = selectedDonorPlacements(report, item.recipient);
+    columns.push(column("Final placement", (row) => row.id,
+      (row) => donorPlacement(row.id, item.recipient, placements), true));
   }
   return el("div", "", pageTitle(item.id, { breadcrumb: link("Proposals", "#proposals"), badge: status(item), subtitle: `${item.recipient} · ${item.method}` }),
     ...hqConflict(item.quality, "Proposal"),
@@ -657,13 +896,13 @@ export function rnaView(report) {
       el("p", "footnote", "MIMAG HQ also requires >90% completeness and <5% contamination.")))));
 }
 
-export function provenance(report) {
+function provenancePanels(report) {
   const p = report.provenance;
   const sources = [column("Tool", (row) => row.tool), column("Version", (row) => row.version), column("Input", (row) => row.format),
     column("Scope", (row) => row.scope), column("Completeness column", (row) => row.completeness_column),
     column("Settings", (row) => row.settings, (row) => row.settings, true), column("Source SHA-256", (row) => row.report_sha256, (row) => syntax(row.report_sha256), true),
     column("Export receipt SHA-256", (row) => row.export_receipt_sha256, (row) => syntax(row.export_receipt_sha256), true)];
-  return el("div", "", pageTitle("Assessment and provenance"), el("div", "split", el("div", "stack",
+  return el("div", "split", el("div", "stack",
     headTable("Assessment sources", sources, p.assessment_sources), panel("Ranking and reconciliation", details([
       ["Priority strategy", syntax(p.priority?.strategy)], ["Tier 1 limit", num(p.priority?.first_tier_limit)], ["Candidate inventory SHA-256", syntax(p.candidate_inventory_sha256)],
       ["Approval list SHA-256", syntax(p.approval_list_sha256)], ["Approved recipients", num(p.approved_recipient_union)],
@@ -673,5 +912,12 @@ export function provenance(report) {
     ]))), el("div", "stack", panel("Quality policy", el("p", "description", report.hq_policy.description),
       ...(isMimag(report) ? [el("p", "notice description", "5S, 16S and 23S rRNA · ≥18 distinct tRNA amino acid types")] : [])),
     panel("Report metadata", details([["Schema", num(report.schema_version)], ["BinComplete", p.bincomplete_version], ["Dataset identity", syntax(p.dataset_identity)],
-      ["Comparable HQ pairs", `${num(report.summary.comparable_pairs)} / ${num(report.summary.recipients)}`]])))));
+      ["Comparable HQ pairs", `${num(report.summary.comparable_pairs)} / ${num(report.summary.recipients)}`]]))));
+}
+
+export function provenance(report) {
+  const title = pageTitle("Assessment and provenance");
+  if (!report.sourceReports) return el("div", "", title, provenancePanels(report));
+  return el("div", "", title, ...report.sourceReports.map((source) => el("section", "source-report",
+    el("h2", "section-title", `Dataset ${source.datasetNumber} · ${source.name}`), provenancePanels(source))));
 }

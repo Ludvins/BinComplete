@@ -44,11 +44,13 @@ Read depth counts mapped reads covering a base. The [DNA illustration and
 measurement explanation](quantities.md#read-count-length-and-depth) distinguish
 read count, read length, mean depth and variance before describing table columns.
 
-Coverage uses `contig_id`, `mean` and optional `variance`. Means must be finite,
-nonnegative and present for all contigs. The four feature-classifier profiles
-(`kmers`, `dnabert_s`, `hgb_full_pool`, `logistic_full_pool`) need measured variance.
-Single/cosine only need means. JGI tables are accepted; multiple samples require an explicit
-mean-column name via `--coverage-profile`. Quality columns never enter features.
+Coverage uses `contig_id` and `mean` for every assembly contig, including
+unassigned contigs. Means must be finite and nonnegative. Supply measured
+`variance` for the default v0.7 ensemble and for independent `kmers`,
+`dnabert_s`, `hgb_full_pool` and `logistic_full_pool` runs. The independent
+`single` and `cosine` methods accept mean-only coverage. For JGI tables with
+multiple samples, select the mean-column name with `--coverage-profile`.
+Quality columns are ignored.
 
 When a variance column is supplied, every assembly contig needs a finite,
 nonnegative variance as well. Use measured, untransformed coverage from the

@@ -1,5 +1,5 @@
 export const methods = {
-  ensemble_v07: ["Three-classifier consensus", "Shared full eligible pool", "Combined donor rank"],
+  ensemble_v07: ["Three-classifier rank ensemble", "Shared full eligible pool", "Combined rank score"],
   cosine: ["Length-weighted DNABERT-S centroid", "Full eligible pool", "Cosine similarity"],
   kmers: ["Composition and coverage HGB", "Composition shortlist", "Classifier score"],
   dnabert_s: ["DNABERT-S, composition and coverage HGB", "Composition shortlist", "Classifier score"],
@@ -41,15 +41,6 @@ function quality(value) {
       && value.hq_conflicts.every(text) && value.reported_hq_status === "pass" && value.hq_status === "unknown"));
 }
 
-function classifierEvidence(donor) {
-  const { classifier_scores: scores, classifier_ranks: ranks } = donor;
-  if (scores === undefined && ranks === undefined) return true;
-  const classifiers = ["kmers", "hgb_full_pool", "logistic_full_pool"];
-  return record(scores) && record(ranks)
-    && Object.keys(scores).length === classifiers.length && Object.keys(ranks).length === classifiers.length
-    && classifiers.every((method) => finite(scores[method]) && finite(ranks[method]) && ranks[method] >= 1);
-}
-
 function proposal(row) {
   return record(row) && [row.id, row.method, row.artifact_id].every(text)
     && [row.mean_added_score, row.min_added_score].every(finite)
@@ -58,7 +49,7 @@ function proposal(row) {
     && (row.exported === null || bool(row.exported))
     && (row.donors === undefined || (Array.isArray(row.donors) && row.donors.every((donor) => record(donor)
       && text(donor.id) && count(donor.length_bp) && count(donor.rank) && finite(donor.mean_depth)
-      && number(donor.depth_variance) && finite(donor.score) && classifierEvidence(donor))));
+      && number(donor.depth_variance) && finite(donor.score))));
 }
 
 function bin(row) {
@@ -70,7 +61,7 @@ function bin(row) {
       && row.assessment_mismatches.every((field) => assessmentFields.includes(field))));
 }
 
-function sameQuality(left, right) {
+export function sameQuality(left, right) {
   return [...qualityFields, "hq_status", "reported_hq_status"].every((field) => left[field] === right[field])
     && [...rnaFields, "status"].every((field) => rna(left)[field] === rna(right)[field])
     && JSON.stringify(left.hq_conflicts ?? []) === JSON.stringify(right.hq_conflicts ?? [])
@@ -135,7 +126,7 @@ function checkContigEvidence(bin) {
   }
 }
 
-function summarize(report, checkPairs = false) {
+export function summarize(report, checkPairs = false) {
   const totals = { original_bins: report.bins.length, recipients: 0, modified_bins: 0, comparable_pairs: 0,
     unassessed_pairs: 0, original_hq: 0, final_hq: 0, hq_gains: 0, hq_losses: 0, net_hq_change: 0 };
   const rnaTotals = { comparable_pairs: 0, incomplete_pairs: 0, gains: 0, losses: 0 };

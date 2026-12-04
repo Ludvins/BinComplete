@@ -8,7 +8,8 @@
 - Let ensemble runs disable artificial cuts independently of intact one-contig training examples.
 - Rank proposals by weakest and mean donor rank within each addition size, then interleave sizes.
 - Add `assess --mode full --top-per-bin N` for bounded full assessments with reuse from compatible larger-cap runs.
-- Export component classifier scores, ranks, and GC and depth evidence for Inspector review.
+- Export component classifier scores and ranks in report JSON, with GC and depth
+  evidence for Inspector plots.
 
 - Add `bincomplete assess` for resumable greedy and full assessment with CheckM2,
   Barrnap, and tRNAscan-SE. Export the compatible selection with `bincomplete export`.

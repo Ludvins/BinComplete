@@ -127,12 +127,17 @@ The generated global file exposes these sections:
 | --- | --- |
 | `encoder_path`, `device`, `cache` | Local weights, numerical device, reusable representation cache |
 | `preset` | `ensemble_v07` by default, or `standard_v1` for legacy runs |
-| `enabled_methods` | Explicit subset of the supported six methods |
+| `enabled_methods` | The three ensemble classifiers by default. Choose a subset of the six profiles for independent runs. |
 | `[resources]` | Threads, working-memory budget, cache ceiling, scoring block size |
 | `[encoder]` | Windows, token limit, strands, precision, batch size and vector storage |
 | `[retriever]` | Candidate shortlist size, minimum length and coverage/length eligibility |
 | `[search]` | Proposal cap, singleton depth and prefix-boundary alternatives |
 | `[methods.NAME...]` | Classifier, attention and other supported per-method overrides |
+
+To use all six legacy profiles by default, set `preset = "standard_v1"` and
+remove the `enabled_methods` line from the generated global file. An explicit
+`enabled_methods` list takes precedence over the preset's method list.
+Use `bincomplete config show --resolved` to check the resulting methods.
 
 Standard defaults are two numerical threads, a 6 GiB allocation budget, a 10 GiB
 rebuildable-cache ceiling and 4,096-row scoring blocks. The allocation budget is

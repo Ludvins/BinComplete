@@ -67,7 +67,7 @@ def _main(argv: list[str] | None = None) -> int:
         "methods", help="List the six algorithms, accepted names and stored profile IDs"
     )
     catalogue.add_argument("--json", action="store_true", help="Write a machine-readable method catalogue")
-    initializer = commands.add_parser("init", help="Create the standard portable six-method experiment")
+    initializer = commands.add_parser("init", help="Create a portable experiment configuration")
     initializer.add_argument("--output", type=Path, required=True)
     initializer.add_argument("--device", choices=["cpu", "cuda", "cuda:0"], default="cuda:0")
     initializer.add_argument("--embedding-mode", choices=["supplied", "encode"], default="supplied")

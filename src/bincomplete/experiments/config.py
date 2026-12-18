@@ -13,7 +13,16 @@ from ..artifacts import read, sha
 from ..core import build
 from ..data import mmlong2_inputs
 from ..defaults import expand_experiment, merge
-from ..methods import V07_METHODS, normalize_method, normalize_settings, recipe
+from ..methods import (
+    SOURCE_KEYS,
+    V07_METHODS,
+    normalize_method,
+    normalize_settings,
+    override_sources,
+    override_training,
+    recipe,
+    source_settings,
+)
 from ..resources import ResourceLimits
 
 PATH_INPUTS = {
@@ -94,7 +103,9 @@ def _path(value: Any, base: Path) -> Path:
     return (base / path).resolve() if not path.is_absolute() else path.resolve()
 
 
-def load_plan(config: str | Path, output: str | Path | None = None) -> ExperimentPlan:
+def load_plan(
+    config: str | Path, output: str | Path | None = None, *, source_overrides: dict[str, Any] | None = None
+) -> ExperimentPlan:
     """Resolve a strict TOML/JSON experiment before creating any outputs.
 
     Parameters
@@ -103,6 +114,8 @@ def load_plan(config: str | Path, output: str | Path | None = None) -> Experimen
         Experiment configuration. Relative input/settings paths use its directory.
     output : path-like, optional
         Output override; relative overrides use the current working directory.
+    source_overrides : dict, optional
+        Training population overrides for the v0.7 ensemble.
 
     Returns
     -------
@@ -218,6 +231,11 @@ def load_plan(config: str | Path, output: str | Path | None = None) -> Experimen
         settings = normalize_settings(settings)
         if inherited is not None:
             settings = merge(inherited[method], settings)
+        elif "ensemble" in raw and isinstance(raw["ensemble"], dict) and "v07" in settings:
+            local = settings["v07"]
+            if not isinstance(local, dict) or SOURCE_KEYS.intersection(local):
+                raise ValueError("Declare training source settings only on the ensemble, not per method")
+            settings["v07"] = local | source_settings(raw["ensemble"])
         spec = recipe(method, limits, settings)
         for category in (
             "retriever",
@@ -236,7 +254,8 @@ def load_plan(config: str | Path, output: str | Path | None = None) -> Experimen
         value = raw["ensemble"]
         _keys(
             value,
-            {"gc_feature", "gc_filter", "gc_max_delta_pp", "fragment_encoder", "synthetic_cuts"},
+            {"gc_feature", "gc_filter", "gc_max_delta_pp", "fragment_encoder", "synthetic_cuts"}
+            | SOURCE_KEYS,
             "ensemble",
         )
         ensemble = {
@@ -244,6 +263,7 @@ def load_plan(config: str | Path, output: str | Path | None = None) -> Experimen
             "gc_filter": value.get("gc_filter", True),
             "gc_max_delta_pp": value.get("gc_max_delta_pp", 5.0),
             "synthetic_cuts": value.get("synthetic_cuts", True),
+            **source_settings(value),
         }
         if any(type(ensemble[key]) is not bool for key in ("gc_feature", "gc_filter")):
             raise ValueError("GC feature and filter settings must be boolean")
@@ -269,6 +289,8 @@ def load_plan(config: str | Path, output: str | Path | None = None) -> Experimen
             row["recipe"]["v07"].get("synthetic_cuts", True) != ensemble["synthetic_cuts"] for row in methods
         ):
             raise ValueError("Ensemble classifiers must use the same synthetic_cuts setting")
+        if any(source_settings(row["recipe"]["v07"]) != source_settings(ensemble) for row in methods):
+            raise ValueError("Ensemble classifiers must use the same training source settings")
         for row in methods[1:]:
             other = row["recipe"]
             if first["search"] != other["search"] or any(
@@ -276,6 +298,14 @@ def load_plan(config: str | Path, output: str | Path | None = None) -> Experimen
                 for key in ("min_length", "max_length_fraction", "coverage_fold")
             ):
                 raise ValueError("Ensemble classifiers must use the same eligibility and search settings")
+    # Resolve the original preset and validate every layer before applying any overrides.
+    # In particular, injecting an ensemble table earlier changes independent profiles.
+    if source_overrides:
+        if ensemble is not None:
+            ensemble = override_sources(ensemble, source_overrides)
+        for row in methods:
+            row["settings"] = override_training(row["settings"], source_overrides)
+            row["recipe"] = override_training(row["recipe"], source_overrides)
     recipients = raw.get("recipients")
     if isinstance(recipients, str):
         path = _path(recipients, base)

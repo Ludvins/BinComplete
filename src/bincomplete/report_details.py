@@ -243,6 +243,18 @@ def _model_details(manifest: dict[str, Any]) -> dict[str, Any]:
             "classifier": (recipe.get("classifier") or {}).get("name"),
         }
     }
+    if "training_source" in recipe.get("v07", {}):
+        from .methods import source_settings
+
+        output["training"].update(source_settings(recipe["v07"]))
+        for field in (
+            "cut_training_episodes",
+            "intact_training_episodes",
+            "unassigned_training_parents",
+            "population",
+            "source_weights",
+        ):
+            output["training"][field] = stats[field]
     if manifest["method"] == "single" and "epochs" in summary:
         epoch = summary["epochs"]
         history = read(root / "selection_history.json") if "selection_history.json" in files else []

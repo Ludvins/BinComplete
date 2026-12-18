@@ -13,6 +13,7 @@ from .artifacts import read
 from .data import Dataset, _composition, _coverage, _membership_rows, bin_fasta_paths, fasta_records
 from .defaults import uses_embedding
 from .experiments.config import load_plan
+from .pipeline.training import PlanningStore, plan_training
 from .representations.validation import validate_l2
 from .resources import ResourceLimits
 
@@ -82,14 +83,17 @@ def _supplied_vectors(spec: dict, ids: list[str], limits: ResourceLimits) -> dic
         matrix._mmap.close()
 
 
-def _raw(spec: dict[str, Any], limits: ResourceLimits) -> dict[str, Any]:
+def _raw(spec: dict[str, Any], limits: ResourceLimits, *, parents: bool = False) -> dict[str, Any]:
     ids: list[str] = []
     hashes: dict[str, bytes] = {}
+    lengths: dict[str, int] = {}
     for name, sequence, _, _ in fasta_records(spec["assembly"], limits):
         limits.require((len(ids) + 1) * 1024, "Preflight assembly metadata")
         if name in hashes:
             raise ValueError(f"Duplicate assembly ID: {name}")
         ids.append(name)
+        if parents:
+            lengths[name] = len(sequence)
         hashes[name] = hashlib.sha256(sequence).digest()
     if not ids:
         raise ValueError("Empty assembly")
@@ -122,16 +126,21 @@ def _raw(spec: dict[str, Any], limits: ResourceLimits) -> dict[str, Any]:
     groups = (
         _mapping(spec["groups"], set(bins), "group") if "groups" in spec else {name: name for name in bins}
     )
-    if "source_ids" in spec:
-        _mapping(spec["source_ids"], set(bins), "source", unique=True)
-    pool = set(ids) - assigned
+    source_ids = (
+        _mapping(spec["source_ids"], set(bins), "source", unique=True) if "source_ids" in spec else {}
+    )
+    pool = [name for name in ids if name not in assigned]
     if "donor_ids" in spec:
         donors = Path(spec["donor_ids"]).read_text(encoding="utf-8").splitlines()
-        if len(donors) != len(set(donors)) or not set(donors) <= pool:
+        if len(donors) != len(set(donors)) or not set(donors) <= set(pool):
             raise ValueError("Explicit donors must be unique, unbinned assembly contigs")
-        pool = set(donors)
+        pool = donors
     coverage = _coverage(Path(spec["coverage"]), ids, spec.get("coverage_profile"))
     variance = bool(np.isfinite(coverage[:, 1]).all())
+    store = None
+    if parents:
+        store = PlanningStore(ids, np.array(list(lengths.values())), coverage, list(hashes.values()), [])
+        store.maps["pool"] = store.indices(pool)
     del coverage
     if "composition" in spec:
         _composition(Path(spec["composition"]), ids, limits)
@@ -151,6 +160,8 @@ def _raw(spec: dict[str, Any], limits: ResourceLimits) -> dict[str, Any]:
         raise ValueError("Encoder options require an explicit encoder_path")
     return {
         "bins": bins,
+        "source_ids": source_ids,
+        "store": store,
         "groups": groups,
         "groups_declared": "groups" in spec,
         "contigs": len(ids),
@@ -167,11 +178,22 @@ def _raw(spec: dict[str, Any], limits: ResourceLimits) -> dict[str, Any]:
     }
 
 
-def _prepared(spec: dict[str, Any]) -> dict[str, Any]:
+def _prepared(spec: dict[str, Any], limits: ResourceLimits, *, parents: bool = False) -> dict[str, Any]:
     dataset = Dataset(Path(spec["prepared"]))
     manifest = dataset.verify()
+    store = None
+    if parents:
+        limits.require(manifest["contigs"] * 1024, "Preflight training parent metadata")
+        store = PlanningStore(
+            *(
+                np.load(dataset.array_path(name + ".npy"), allow_pickle=False)
+                for name in ("ids", "lengths", "coverage", "sequence_hashes", "pool")
+            )
+        )
     return {
         "bins": manifest["bins"],
+        "source_ids": manifest.get("source_ids", {}),
+        "store": store,
         "groups": manifest["groups"],
         "groups_declared": manifest["groups_declared"],
         "contigs": manifest["contigs"],
@@ -186,7 +208,23 @@ def _prepared(spec: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def preflight(config: str | Path) -> dict[str, Any]:
+def _training_population(info: dict[str, Any], recipe: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Reproduce the fitting split and row counts without encoding or sampling negatives."""
+    from .pipeline.fragments import split_sources
+
+    def source_id(name: str) -> str:
+        return info["source_ids"].get(name, name)
+
+    bins = [
+        {"genome_id": source_id(name), "members": sorted(members)} for name, members in info["bins"].items()
+    ]
+    groups = {source_id(name): group for name, group in info["groups"].items()}
+    training, held = split_sources(bins, groups, recipe["seed"])
+    _, _, stats, errors = plan_training(training, held, groups, info["store"], recipe)
+    return stats, errors
+
+
+def preflight(config: str | Path, *, source_overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     """Check full input populations, dependencies and declared resources without writes.
 
     This reads FASTAs and supplied vectors but never loads encoder weights into a
@@ -205,7 +243,7 @@ def preflight(config: str | Path) -> dict[str, Any]:
     }
     errors, warnings = report["errors"], report["warnings"]
     try:
-        plan = load_plan(config)
+        plan = load_plan(config, source_overrides=source_overrides)
     except (ValueError, OSError, ImportError) as error:
         errors.append(str(error))
         return report
@@ -222,9 +260,14 @@ def preflight(config: str | Path) -> dict[str, Any]:
     needs_embedding = any(uses_embedding(row["recipe"]) for row in methods)
     needs_variance = any(row["recipe"]["scorer"]["name"] == "feature_classifier" for row in methods)
     inspected = {}
+    checked_encoders: list[dict[str, Any]] = []
     for name, spec in document["datasets"].items():
         try:
-            info = _prepared(spec) if "prepared" in spec else _raw(spec, plan.limits)
+            parents = name == document["training"] and any(
+                "training_source" in row["recipe"].get("v07", {}) for row in methods
+            )
+            inspect = _prepared if "prepared" in spec else _raw
+            info = inspect(spec, plan.limits, parents=parents)
             inspected[name] = info
             if needs_embedding:
                 embedding = info["embedding"]
@@ -273,30 +316,62 @@ def preflight(config: str | Path) -> dict[str, Any]:
                 warnings.append(f"{name}: no unassigned donor contigs; proposals cannot add contigs")
             if name == document["training"]:
                 singleton_count = sum(len(members) == 1 for members in info["bins"].values())
-                ensemble = document.get("ensemble")
-                if singleton_count and ensemble and ensemble["synthetic_cuts"]:
-                    supplied = (info["embedding"] or {}).get("provider") != "frozen_local"
-                    configured = methods[1]["recipe"]["v07"].get("fragment_encoder")
-                    if supplied and configured is None:
-                        warnings.append(
-                            f"{name}: add ensemble.fragment_encoder with the compatible local encoder "
-                            "to enable synthetic cuts for the embedding classifiers"
-                        )
-                        if not sources:
-                            errors.append(f"{name}: single-contig-only training needs a fragment encoder")
-                    if supplied and configured is not None:
-                        from .representations.dna import local_contract
-
-                        space, _ = local_contract(configured["path"], configured["options"])
-                        if info["embedding"] is not None and space != info["embedding"]["space"]:
-                            errors.append(f"{name}: fragment encoder space differs from the supplied vectors")
                 for row in methods:
                     scorer = row["recipe"]["scorer"]
                     v07 = row["recipe"].get("v07")
-                    if v07 is not None and not v07.get("synthetic_cuts", True) and not sources:
+                    needs_cuts = bool(singleton_count and v07 is not None and v07.get("synthetic_cuts", True))
+                    if v07 and "training_source" in v07:
+                        population, issues = _training_population(info, row["recipe"])
+                        errors.extend(f"{row['id']}: {issue}" for issue in issues)
+                        report.setdefault("training_population", {})[row["id"]] = population
+                        if population["contributing_groups"] == 1:
+                            warnings.append(f"{row['id']}: only one group contributes positive examples")
+                        if (
+                            population["usable_parents"]
+                            and not population["intact_bins"]
+                            and population["usable_parents"] == population["usable_unassigned_parents"]
+                        ):
+                            warnings.append(
+                                f"{row['id']}: all training positives come from unassigned donors"
+                            )
+                        if population["unassigned_parents"] and row is methods[0]:
+                            warnings.append(
+                                f"{name}: unassigned training parents remain eligible donors. "
+                                "Their relationship to assigned bins is unknown."
+                            )
+                        needs_cuts = population["eligible_parents"] or (
+                            needs_cuts and population["validation_singletons"]
+                        )
+                    elif v07 is not None and not v07.get("synthetic_cuts", True) and not sources:
                         errors.append(
                             f"{row['id']}: synthetic cuts disabled and no multi-contig training sources"
                         )
+                    embedding = info["embedding"] or {}
+                    if (
+                        needs_cuts
+                        and row["method"] != "kmers"
+                        and embedding.get("provider") != "frozen_local"
+                    ):
+                        configured = v07.get("fragment_encoder")
+                        if configured is None:
+                            if v07.get("training_source") in ("contigs", "both") or not sources:
+                                errors.append(
+                                    f"{row['id']}: contig training requires a compatible local "
+                                    "fragment encoder (ensemble.fragment_encoder)"
+                                )
+                            else:
+                                warnings.append(
+                                    f"{row['id']}: add ensemble.fragment_encoder to enable synthetic cuts"
+                                )
+                        elif configured not in checked_encoders:
+                            from .representations.dna import local_contract
+
+                            space, _ = local_contract(configured["path"], configured["options"])
+                            if embedding and space != embedding["space"]:
+                                errors.append(
+                                    f"{name}: fragment encoder space differs from the supplied vectors"
+                                )
+                            checked_encoders.append(configured)
                     method_groups = set(info["groups"].values()) if "v07" in row["recipe"] else groups
                     if row["method"] != "cosine" and len(method_groups) < 2:
                         errors.append(f"{row['id']}: training needs at least two unrelated source groups")
@@ -342,12 +417,9 @@ def preflight(config: str | Path) -> dict[str, Any]:
         if scorer["name"] == "set_model":
             dependencies.add("torch")
             devices.add(scorer["params"].get("device", "cpu"))
-    for row in methods:
-        v07 = row["recipe"].get("v07", {})
-        fragments = v07.get("fragment_encoder")
-        if fragments and v07.get("synthetic_cuts", True) and row["method"] != "kmers":
-            dependencies.update({"torch", "transformers", "einops"})
-            devices.add(fragments["options"].get("device", "cpu"))
+    for fragments in checked_encoders:
+        dependencies.update({"torch", "transformers", "einops"})
+        devices.add(fragments["options"].get("device", "cpu"))
     for name, info in inspected.items():
         embedding = info["embedding"] or {}
         if embedding.get("provider") in {"frozen_local"}:

@@ -9,6 +9,9 @@ from typing import Any
 from .resources import ResourceLimits
 
 V07_METHODS = ("kmers", "hgb_full_pool", "logistic_full_pool")
+TRAINING_SOURCES = ("bins", "contigs", "both")
+DEFAULT_MIN_PARENT_LENGTH = 20_000
+SOURCE_KEYS = {"training_source", "min_parent_length", "include_unassigned"}
 METHODS = ("kmers", "dnabert_s", "single", "cosine", "hgb_full_pool", "logistic_full_pool")
 
 METHOD_ALIASES = {
@@ -25,6 +28,51 @@ METHOD_LABELS = {
     "logistic_full_pool": "Scaled logistic regression with all membership features, full candidate pool",
 }
 METHOD_CHOICES = tuple(METHOD_ALIASES) + METHODS
+
+
+def source_settings(options: dict[str, Any]) -> dict[str, Any]:
+    """Validate and resolve the optional v0.7 training population policy."""
+    if not SOURCE_KEYS.intersection(options):
+        return {}
+    source = options.get("training_source")
+    if source not in TRAINING_SOURCES:
+        raise ValueError("Choose training_source from bins, contigs or both")
+    if source == "bins":
+        if "include_unassigned" in options or "min_parent_length" in options:
+            raise ValueError("Parent options require training_source contigs or both")
+        return {"training_source": source}
+    include = options.get("include_unassigned")
+    if type(include) is not bool:
+        raise ValueError(
+            "Contig training requires --include-unassigned yes or no "
+            "(include_unassigned must be an explicit boolean in configuration)"
+        )
+    minimum = options.get("min_parent_length", DEFAULT_MIN_PARENT_LENGTH)
+    if type(minimum) is not int or minimum < 1:
+        raise ValueError("min_parent_length must be a positive integer in base pairs")
+    return {"training_source": source, "include_unassigned": include, "min_parent_length": minimum}
+
+
+def override_sources(options: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
+    """Apply command-line overrides before resolving a recipe."""
+    if not isinstance(options, dict) or set(overrides) - SOURCE_KEYS:
+        raise ValueError("Invalid v0.7 training source settings")
+    if overrides.get("training_source") in ("contigs", "both"):
+        # A new CLI selection must explicitly opt in or out, even over an old recipe.
+        source_settings(overrides)
+    if overrides.get("training_source") == "bins":
+        options = {k: v for k, v in options.items() if k not in SOURCE_KEYS}
+    return options | source_settings(options | overrides)
+
+
+def override_training(settings: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
+    """Change only the source options in an already selected v0.7 classifier."""
+    if not isinstance(settings, dict) or not isinstance(settings.get("v07"), dict):
+        raise ValueError(
+            "Training source flags require an existing v0.7 profile. "
+            "Use preset ensemble_v07 or explicit v07 method settings."
+        )
+    return settings | {"v07": override_sources(settings["v07"], overrides)}
 
 
 def normalize_method(method: object) -> str:
@@ -209,7 +257,7 @@ def recipe(method: str, limits: ResourceLimits, settings: dict[str, Any] | None 
             if (
                 requested_method not in V07_METHODS
                 or not isinstance(value, dict)
-                or set(value) - {"gc_feature", "fragment_encoder", "synthetic_cuts"}
+                or set(value) - {"gc_feature", "fragment_encoder", "synthetic_cuts"} - SOURCE_KEYS
                 or any(type(value.get(name, True)) is not bool for name in ("gc_feature", "synthetic_cuts"))
             ):
                 raise ValueError("Invalid v0.7 classifier settings")
@@ -222,7 +270,7 @@ def recipe(method: str, limits: ResourceLimits, settings: dict[str, Any] | None 
                 or not isinstance(encoder["options"], dict)
             ):
                 raise ValueError("Fragment encoder needs a local path and options")
-            spec["v07"] = deepcopy(value)
+            spec["v07"] = deepcopy(value) | source_settings(value)
         elif key == "preprocessing":
             if not isinstance(value, dict) or set(value) - {"composition", "coverage_dtype"}:
                 raise ValueError("Invalid preprocessing settings")

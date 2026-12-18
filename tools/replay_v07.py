@@ -11,7 +11,14 @@ from pathlib import Path
 
 from bincomplete.artifacts import fingerprint, read, save, sha
 from bincomplete.assessment_inputs import Catalog
-from bincomplete.experiments.config import PATH_INPUTS
+from bincomplete.experiments.config import PATH_INPUTS, load_plan
+from bincomplete.methods import (
+    SOURCE_KEYS,
+    TRAINING_SOURCES,
+    V07_METHODS,
+    normalize_method,
+    source_settings,
+)
 from bincomplete.resources import FileLock, ResourceLimits
 
 ARMS = {
@@ -20,13 +27,66 @@ ARMS = {
     "gc-feature": {"gc_feature": True, "gc_filter": False},
     "gc-filter": {"gc_feature": True, "gc_filter": True},
 }
+MATCHED = ("reference", "training")
 
 
 def absolute(path, directory):
     return str((directory / Path(path).expanduser()).resolve())
 
 
-def prepare(output, datasets, assess_config):
+def comparison_key(document):
+    """Compare every resolved numerical and input setting except the source policy."""
+    common = {
+        key: deepcopy(document[key])
+        for key in ("resources", "datasets", "training", "evaluation", "recipients", "on_error", "ensemble")
+    }
+    common["methods"] = [
+        {key: deepcopy(row[key]) for key in ("id", "method", "recipe")} for row in document["methods"]
+    ]
+    for key in SOURCE_KEYS:
+        common["ensemble"].pop(key, None)
+        for row in common["methods"]:
+            row["recipe"]["v07"].pop(key, None)
+    return fingerprint(common)
+
+
+def reference_plan(path, original):
+    if "configuration" in original:
+        contract = dict(original)
+        if contract.pop("identity", None) != fingerprint(contract):
+            raise ValueError("Frozen experiment identity changed")
+        document = contract["configuration"]
+    else:
+        document = load_plan(path).document
+    if "ensemble" not in document or source_settings(document["ensemble"]):
+        raise ValueError("Use the original v0.7 ensemble as the matched reference")
+    return document
+
+
+def matched_config(reference, policy, cache):
+    # Schema 1 resolves without consulting any current workstation defaults.
+    config = {
+        key: deepcopy(reference[key])
+        for key in (
+            "schema_version",
+            "resources",
+            "datasets",
+            "training",
+            "evaluation",
+            "recipients",
+            "on_error",
+        )
+    }
+    config.update(
+        output="experiment",
+        cache=str(cache),
+        ensemble=reference["ensemble"] | policy,
+        methods=[{key: row[key] for key in ("id", "method", "settings")} for row in reference["methods"]],
+    )
+    return config
+
+
+def prepare(output, datasets, assess_config, policy=None):
     assess_config = Path(assess_config).resolve(strict=True)
     templates = {}
     for argument in datasets:
@@ -35,6 +95,9 @@ def prepare(output, datasets, assess_config):
             raise ValueError("Each dataset needs a unique NAME=experiment.json")
         path = Path(source).resolve(strict=True)
         original = read(path)
+        if policy:
+            templates[name] = (reference_plan(path, original), source_settings(policy))
+            continue
         if original.get("schema_version") != 2:
             raise ValueError(f"Use a compact schema 2 JSON experiment for {name}")
         for key in ("cache", "global_config", "recipients"):
@@ -47,14 +110,34 @@ def prepare(output, datasets, assess_config):
             if isinstance(entry, dict) and isinstance(entry.get("settings"), str):
                 entry["settings"] = absolute(entry["settings"], path.parent)
         ensemble = original.pop("ensemble", {})
-        settings = {"synthetic_cuts": ensemble.get("synthetic_cuts", True)}
+        settings = {"synthetic_cuts": ensemble.get("synthetic_cuts", True), **source_settings(ensemble)}
+        if "gc_max_delta_pp" in ensemble:
+            settings["gc_max_delta_pp"] = ensemble["gc_max_delta_pp"]
         encoder = ensemble.get("fragment_encoder")
         if encoder:
             encoder["path"] = absolute(encoder["path"], path.parent)
             settings["fragment_encoder"] = encoder
         templates[name] = (original, settings)
     output.mkdir(parents=True, exist_ok=False)
+    checks = {}
     for name, (base, settings) in templates.items():
+        if policy:
+            checks[name] = {}
+            for arm in MATCHED:
+                folder = output / name / arm
+                folder.mkdir(parents=True)
+                cache = output / "cache" / name / arm
+                desired = settings if arm == "training" else {}
+                path = folder / "config.json"
+                save(path, matched_config(base, desired, cache))
+                resolved = load_plan(path).document
+                if (
+                    comparison_key(resolved) != comparison_key(base)
+                    or source_settings(resolved["ensemble"]) != desired
+                ):
+                    raise ValueError(f"{name}/{arm} differs from the original v0.7 settings")
+                checks[name][arm] = sha(path)
+            continue
         for arm, switches in ARMS.items():
             folder = output / name / arm
             folder.mkdir(parents=True)
@@ -66,14 +149,23 @@ def prepare(output, datasets, assess_config):
             config["cache"] = str(cache / name / arm)
             config["preset"] = "ensemble_v07" if switches is not None else "standard_v1"
             if switches is not None:
-                config.pop("methods", None)
+                if "methods" in config:
+                    configured = {}
+                    for entry in config["methods"]:
+                        method = normalize_method(entry if isinstance(entry, str) else entry["method"])
+                        if method in V07_METHODS:
+                            if method in configured:
+                                raise ValueError("Replay needs one configuration per ensemble classifier")
+                            configured[method] = entry
+                    config["methods"] = [configured.get(method, method) for method in V07_METHODS]
                 config["ensemble"] = switches | settings
             save(folder / "config.json", config)
     save(
         output / "campaign.json",
         {
             "datasets": list(templates),
-            "arms": list(ARMS),
+            "arms": list(MATCHED if policy else ARMS),
+            **({"config_sha256": checks} if policy else {}),
             "assess_config": str(assess_config),
             "assess_sha256": sha(assess_config),
         },
@@ -88,6 +180,8 @@ def run(output, dataset, arm, max_rounds):
     if sha(assess_config) != campaign["assess_sha256"]:
         raise ValueError("Assessment configuration changed after campaign preparation")
     folder = output / dataset / arm
+    if "config_sha256" in campaign and sha(folder / "config.json") != campaign["config_sha256"][dataset][arm]:
+        raise ValueError("Matched replay configuration changed after preparation")
     with FileLock(folder / "replay.lock", blocking=False):
         _run_arm(folder, assess_config, max_rounds)
 
@@ -217,16 +311,25 @@ def main():
     setup.add_argument("--output", required=True, type=Path)
     setup.add_argument("--dataset", required=True, action="append")
     setup.add_argument("--assess-config", required=True)
+    setup.add_argument("--training-source", choices=TRAINING_SOURCES)
+    setup.add_argument("--min-parent-length", type=int)
+    setup.add_argument("--include-unassigned", choices=("yes", "no"))
     job = sub.add_parser("run")
     job.add_argument("--output", required=True, type=Path)
     job.add_argument("--dataset", required=True)
-    job.add_argument("--arm", required=True, choices=ARMS)
+    job.add_argument("--arm", required=True, choices=(*ARMS, *MATCHED))
     job.add_argument("--max-rounds", required=True, type=int)
     report = sub.add_parser("summarize")
     report.add_argument("--output", required=True, type=Path)
     options = parser.parse_args()
     if options.command == "prepare":
-        prepare(options.output.resolve(), options.dataset, options.assess_config)
+        policy = {k: v for k, v in vars(options).items() if k in SOURCE_KEYS and v is not None}
+        if "include_unassigned" in policy:
+            policy["include_unassigned"] = options.include_unassigned == "yes"
+        try:
+            prepare(options.output.resolve(), options.dataset, options.assess_config, source_settings(policy))
+        except ValueError as error:
+            parser.error(str(error))
     elif options.command == "run":
         if options.max_rounds < 1:
             parser.error("--max-rounds must be positive")

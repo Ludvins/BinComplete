@@ -151,6 +151,7 @@ def run_experiment(
     config: str | Path,
     *,
     output: str | Path | None = None,
+    source_overrides: dict[str, Any] | None = None,
     progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> ExperimentArtifact:
     """Prepare shared inputs and run explicitly selected methods sequentially.
@@ -163,6 +164,8 @@ def run_experiment(
         for training and evaluation.
     output : path-like, optional
         New output directory override. Existing experiment contracts must match.
+    source_overrides : dict, optional
+        Explicit v0.7 training population options recorded in the resolved configuration.
     progress : callable, optional
         Receives small stage/method status dictionaries suitable for a CLI.
 
@@ -180,7 +183,7 @@ def run_experiment(
     """
     from .. import __version__
 
-    plan = load_plan(config, output)
+    plan = load_plan(config, output, source_overrides=source_overrides)
     document, limits = plan.document, plan.limits
     root = Path(document["output"])
     code_root = Path(__file__).resolve().parents[1]

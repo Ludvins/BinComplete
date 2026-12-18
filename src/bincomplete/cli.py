@@ -11,7 +11,14 @@ from .artifacts import read
 from .data import Dataset, prepare_dataset
 from .engine import ModelArtifact, ProposalArtifact, fit, propose, run
 from .export import export
-from .methods import METHOD_CHOICES, method_catalog
+from .methods import (
+    DEFAULT_MIN_PARENT_LENGTH,
+    METHOD_CHOICES,
+    TRAINING_SOURCES,
+    V07_METHODS,
+    method_catalog,
+    override_training,
+)
 from .reconcile import SelectionArtifact, reconcile
 from .resources import ResourceLimits
 
@@ -248,7 +255,31 @@ def _main(argv: list[str] | None = None) -> int:
         command.add_argument("--chunk-size", type=int, default=4096)
         if command in (training, proposal, sequence):
             command.add_argument("--cache", type=Path)
+    for command in (initializer, check, experiment, training, sequence):
+        command.add_argument(
+            "--training-source",
+            choices=TRAINING_SOURCES,
+            help="Select v0.7 fitting examples. Omit to keep the configured v0.7 policy.",
+        )
+        command.add_argument(
+            "--min-parent-length",
+            type=int,
+            metavar="BP",
+            help=f"Inclusive minimum parent length for contig examples (default {DEFAULT_MIN_PARENT_LENGTH} bp)",
+        )
+        command.add_argument(
+            "--include-unassigned",
+            choices=("yes", "no"),
+            help="Allow unassigned donors as training parents. Required for contigs and both.",
+        )
     args = parser.parse_args(arguments)
+    source_overrides = {
+        key: value
+        for key in ("training_source", "min_parent_length", "include_unassigned")
+        if (value := getattr(args, key, None)) is not None
+    }
+    if "include_unassigned" in source_overrides:
+        source_overrides["include_unassigned"] = args.include_unassigned == "yes"
     if args.command == "assess":
         from .assessment import assess
         from .assessment_tools import Paused
@@ -350,7 +381,7 @@ def _main(argv: list[str] | None = None) -> int:
             view = {"configuration": values, "provenance": provenance}
             if args.resolved:
                 from .core import build
-                from .methods import V07_METHODS, recipe
+                from .methods import recipe
 
                 limits = ResourceLimits(**values["resources"])
                 settings = method_defaults(values)
@@ -409,7 +440,13 @@ def _main(argv: list[str] | None = None) -> int:
             )
             if getattr(args, name) is not None
         }
-        if args.compact or args.input_root is not None or inputs or args.methods is not None:
+        if (
+            args.compact
+            or args.input_root is not None
+            or inputs
+            or args.methods is not None
+            or source_overrides
+        ):
             if any(x == "--embedding-mode" or x.startswith("--embedding-mode=") for x in arguments):
                 parser.error(
                     "Compact experiments inherit encoder settings; declare supplied vectors in their dataset"
@@ -428,6 +465,7 @@ def _main(argv: list[str] | None = None) -> int:
                     device=explicit_device,
                     inputs=inputs,
                     methods=args.methods,
+                    source_overrides=source_overrides,
                 )
             )
         else:
@@ -438,7 +476,7 @@ def _main(argv: list[str] | None = None) -> int:
     if args.command == "preflight":
         from .preflight import preflight
 
-        report = preflight(args.config)
+        report = preflight(args.config, source_overrides=source_overrides)
         print(json.dumps(report, indent=2))
         return 0 if report["ready"] else 2
     if args.command == "doctor":
@@ -455,12 +493,19 @@ def _main(argv: list[str] | None = None) -> int:
         from .experiments import run_experiment
 
         experiment_result = run_experiment(
-            args.config, output=args.output, progress=lambda row: print(json.dumps(row), flush=True)
+            args.config,
+            output=args.output,
+            source_overrides=source_overrides,
+            progress=lambda row: print(json.dumps(row), flush=True),
         )
         print(str(experiment_result.path))
         return 0 if experiment_result.manifest["status"] == "SUCCEEDED" else 1
     result: Dataset | ModelArtifact | ProposalArtifact | SelectionArtifact | Path
     limits = ResourceLimits(args.memory_gib, args.threads, args.cache_gib, args.chunk_size)
+    if args.command in ("fit", "run"):
+        settings = read(args.settings) if args.settings else {}
+        if source_overrides:
+            settings = override_training(settings, source_overrides)
     if args.command == "prepare":
         names = (
             "assembly",
@@ -491,7 +536,7 @@ def _main(argv: list[str] | None = None) -> int:
             Dataset(args.dataset),
             args.output,
             method=args.method,
-            settings=read(args.settings) if args.settings else None,
+            settings=settings,
             limits=limits,
             cache=args.cache,
         )
@@ -516,7 +561,7 @@ def _main(argv: list[str] | None = None) -> int:
             Dataset(args.dataset),
             args.output,
             method=args.method,
-            settings=read(args.settings) if args.settings else None,
+            settings=settings,
             limits=limits,
             cache=args.cache,
         )

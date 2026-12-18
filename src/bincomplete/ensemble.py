@@ -67,7 +67,9 @@ def propose_ensemble(
         {group for info in component_overlap.values() for group in info["shared_declared_groups"]}
     )
     overlap = {
-        "mode": "transductive" if overlapping or shared_groups else "no_exact_sequence_overlap_detected",
+        "mode": "transductive"
+        if any(info["mode"] == "transductive" for info in component_overlap.values())
+        else "no_exact_sequence_overlap_detected",
         "overlapping_recipients": len(overlapping),
         "shared_declared_groups": shared_groups,
         "components": component_overlap,

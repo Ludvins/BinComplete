@@ -44,15 +44,95 @@ def split_sources(sources, groups, seed):
     )
 
 
-def cut_spans(length, min_length, max_fraction, rng):
-    """Yield a contiguous visible core and a nonoverlapping positive fragment."""
+def cut_sizes(length, min_length, max_fraction):
+    """Return feasible positive and minimum core sizes without generating masks."""
     min_length = max(1, int(np.ceil(min_length)))
-    seen = set()
     for fraction in (0.05, 0.10, 0.20):
         size = int(round(length * fraction))
         required_core = max(min_length, int(np.ceil(size / max_fraction)))
-        if size < min_length or length - size < required_core:
-            continue
+        if size >= min_length and length - size >= required_core:
+            yield size, required_core
+
+
+def training_sources(bins, held, groups, store, recipe):
+    """Expand only the fitting partition. Keep original bins for negative selection."""
+    settings = recipe["v07"]
+    mode = settings["training_source"]
+    intact = [record for record in bins if len(record["members"]) >= 2]
+    if mode in ("bins", "both") and not intact:
+        raise ValueError(f"Training source {mode} needs a multi-contig bin in the training partition")
+    exclusions = {"donors_matching_assigned": 0, "duplicate_donors": 0}
+    if mode == "bins":
+        return intact, groups, exclusions
+
+    params = recipe["retriever"]["params"]
+    minimum = settings["min_parent_length"]
+    parents = []
+    expanded = dict(groups)
+    original_groups = set(groups.values())
+
+    # A renamed copy must not appear on both sides of the split or as its
+    # own negative. Never change a declared membership or redraw the split.
+    hashes = store.maps["sequence_hashes"]
+    assigned = {}
+    for record in bins + held:
+        group = groups[record["genome_id"]]
+        for parent in record["members"]:
+            digest = hashes[store.lookup[parent]]
+            if assigned.setdefault(digest, group) != group:
+                raise ValueError("Identical assigned sequences span unrelated groups. Check the group map.")
+
+    def add_parent(parent, record=None):
+        length = int(store.lengths[store.lookup[parent]])
+        if length < minimum or not any(
+            cut_sizes(length, params["min_length"], params["max_length_fraction"])
+        ):
+            return
+        # A singleton bin already has a stable v0.7 source ID and random stream.
+        if record is not None and len(record["members"]) == 1:
+            parents.append(record)
+            return
+        origin = record["genome_id"] if record is not None else None
+        gid = "parent_" + fingerprint([origin, parent])
+        if gid in expanded or gid in original_groups:
+            raise ValueError(f"Contig source ID conflicts with a declared source or group: {gid}")
+        expanded[gid] = groups[origin] if origin is not None else gid
+        parents.append({"genome_id": gid, "members": [parent], "unassigned": origin is None})
+
+    for record in bins:
+        for parent in record["members"]:
+            add_parent(parent, record)
+    if settings["include_unassigned"]:
+        seen = set()
+        for row in store.maps["pool"]:
+            digest = hashes[row]
+            if digest in assigned:
+                exclusions["donors_matching_assigned"] += 1
+            elif digest in seen:
+                exclusions["duplicate_donors"] += 1
+            else:
+                seen.add(digest)
+                add_parent(str(store.ids[row]))
+    if not parents:
+        raise ValueError(
+            f"No eligible training parents at min_parent_length={minimum} bp under the configured cut rules"
+        )
+    return (intact + parents if mode == "both" else parents), expanded, exclusions
+
+
+def parent_spans(length, retriever, seed, gid):
+    return cut_spans(
+        int(length),
+        retriever.min_length,
+        retriever.max_length_fraction,
+        source_rng(seed, f"single-cuts:{gid}"),
+    )
+
+
+def cut_spans(length, min_length, max_fraction, rng):
+    """Yield a contiguous visible core and a nonoverlapping positive fragment."""
+    seen = set()
+    for size, required_core in cut_sizes(length, min_length, max_fraction):
         end_mask = (
             ((size, length), (0, size)) if rng.integers(2) else ((0, length - size), (length - size, length))
         )
@@ -127,7 +207,8 @@ def prepare_fragments(context, sources, encoder):
         (source["genome_id"], source["members"][0]) for source in sources if len(source["members"]) == 1
     ]
     stats = {"single_contig_sources": len(by_source), "cut_examples": 0}
-    if not context.recipe["v07"].get("synthetic_cuts", True):
+    settings = context.recipe["v07"]
+    if "training_source" not in settings and not settings.get("synthetic_cuts", True):
         return stats
     if context.recipe["method"] != "kmers" and encoder is None:
         stats["skipped_without_fragment_encoder"] = len(by_source)
@@ -137,14 +218,7 @@ def prepare_fragments(context, sources, encoder):
     pending = {}
     for gid, parent in by_source:
         row = store.lookup[parent]
-        spans = list(
-            cut_spans(
-                int(store.lengths[row]),
-                retriever.min_length,
-                retriever.max_length_fraction,
-                source_rng(seed, f"single-cuts:{gid}"),
-            )
-        )
+        spans = list(parent_spans(store.lengths[row], retriever, seed, gid))
         if spans:
             rows.append(row)
             pending[parent] = (gid, spans)

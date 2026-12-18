@@ -11,7 +11,15 @@ from pathlib import Path
 from typing import Any
 
 from .cache import default_cache
-from .methods import V07_METHODS, normalize_method, normalize_search_params, normalize_settings, recipe
+from .methods import (
+    SOURCE_KEYS,
+    V07_METHODS,
+    normalize_method,
+    normalize_search_params,
+    normalize_settings,
+    recipe,
+    source_settings,
+)
 from .resources import ResourceLimits
 from .standard import STANDARD_METHODS, standard_settings
 
@@ -237,9 +245,14 @@ def expand_experiment(raw: dict[str, Any], base: Path) -> tuple[dict, dict, dict
             ensemble = result["ensemble"]
             if not isinstance(ensemble, dict):
                 raise ValueError("Ensemble settings must be an object")
+            for layer in (settings[entry["method"]], overrides):
+                local = layer.get("v07", {})
+                if not isinstance(local, dict) or SOURCE_KEYS.intersection(local):
+                    raise ValueError("Declare training source settings only on the ensemble, not per method")
             overrides["v07"] = {
                 "gc_feature": ensemble.get("gc_feature", True),
                 "synthetic_cuts": ensemble.get("synthetic_cuts", True),
+                **source_settings(ensemble),
             }
             if "fragment_encoder" in ensemble:
                 encoder = ensemble["fragment_encoder"]

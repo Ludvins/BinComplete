@@ -7,7 +7,7 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from .methods import normalize_method
+from .methods import normalize_method, source_settings
 
 STANDARD_METHODS = ("cosine", "kmers", "dnabert_s", "single", "hgb_full_pool", "logistic_full_pool")
 
@@ -110,6 +110,7 @@ def initialize_compact(
     device: str | None = None,
     inputs: dict[str, Any] | None = None,
     methods: list[str] | None = None,
+    source_overrides: dict[str, Any] | None = None,
 ) -> Path:
     """Create a dataset-only experiment inheriting the global preset at execution."""
     if device is not None:
@@ -134,6 +135,21 @@ def initialize_compact(
     for key, value in inputs.items():
         dataset[key] = str(value) if key == "coverage_profile" else str(Path(value).expanduser().resolve())
     document: dict[str, Any] = {"schema_version": 2, "output": "results", "datasets": {"sample": dataset}}
+    if source_overrides:
+        from .defaults import load_defaults
+        from .methods import V07_METHODS
+
+        defaults, _ = load_defaults(global_config)
+        if (
+            methods is not None
+            or defaults["preset"] != "ensemble_v07"
+            or set(defaults["enabled_methods"]) != set(V07_METHODS)
+        ):
+            raise ValueError(
+                "Training source flags require the v0.7 ensemble without an independent method list"
+            )
+        document["preset"] = "ensemble_v07"
+        document["ensemble"] = source_settings(source_overrides)
     if methods is not None:
         resolved_methods = [normalize_method(method) for method in methods]
         if not methods or len(set(resolved_methods)) != len(methods):

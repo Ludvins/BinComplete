@@ -350,7 +350,12 @@ def test_replay_config_uses_an_isolated_cache_per_arm(tmp_path):
             "schema_version": 2,
             "cache": "scratch",
             "datasets": {"sample": {"prepared": "prepared"}},
-            "ensemble": {"synthetic_cuts": False},
+            "ensemble": {
+                "synthetic_cuts": False,
+                "training_source": "contigs",
+                "min_parent_length": 32100,
+                "include_unassigned": False,
+            },
         },
     )
     evaluator = tmp_path / "assess.toml"
@@ -375,3 +380,8 @@ def test_replay_config_uses_an_isolated_cache_per_arm(tmp_path):
     caches = [Path(recipe["cache"]) for recipe in recipes]
     assert len(set(caches)) == 4 and all(path.is_relative_to(tmp_path / "scratch") for path in caches)
     assert [recipe["ensemble"]["synthetic_cuts"] for recipe in recipes if "ensemble" in recipe] == [False] * 3
+    for config in recipes:
+        if "ensemble" in config:
+            assert config["ensemble"]["training_source"] == "contigs"
+            assert config["ensemble"]["min_parent_length"] == 32100
+            assert config["ensemble"]["include_unassigned"] is False

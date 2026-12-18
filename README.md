@@ -135,6 +135,20 @@ addition sizes. The classifiers use a GC difference feature, and the donor pool
 has an inclusive ±5 percentage-point GC margin by default. Training uses intact
 single-contig cores and can generate examples from cuts in single-contig bins.
 
+To change only the [v0.7 training examples](docs/v07_replay.md#training-sources),
+choose `--training-source bins`, `contigs`, or `both`. The two modes that use
+contig fragments require `--include-unassigned yes` or `--include-unassigned no`.
+For example, to train on individual assigned contigs at least 20,000 bp long,
+including members of multi-contig bins, use a fresh output directory.
+
+```shell
+bincomplete preflight --config runs/sampleA/experiment.json --training-source contigs --min-parent-length 20000 --include-unassigned no
+bincomplete experiment --config runs/sampleA/experiment.json --training-source contigs --min-parent-length 20000 --include-unassigned no --output runs/sampleA-contigs
+```
+
+Omit these options to retain the original v0.7 behavior. Contig training with
+precomputed whole-contig embeddings requires a matching local fragment encoder.
+
 The shared configuration sets the device, encoder, resource limits, retrieval,
 search, and per-method hyperparameters. Set `"preset": "standard_v1"` in the
 compact experiment JSON to reproduce the six legacy profiles. An explicit

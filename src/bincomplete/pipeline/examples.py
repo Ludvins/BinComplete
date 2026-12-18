@@ -23,33 +23,57 @@ class Example:
     hidden_retrieved: int
 
 
-def examples(context, sources, groups, evaluation=False):
+def intact_masks(masker, gid, members, lengths, seed, v07):
+    """Keep the original mask order and the seeded v0.7 one-member fallback."""
+    if len(members) < 2:
+        return ()
+    masks = masker.generate(members, lengths, source_rng(seed, "mask:" + gid))
+    if v07:
+        masks = list(masks)
+        if not any(len(mask.core) == 1 and not mask.absent for mask in masks):
+            index = int(source_rng(seed, f"single-core:{gid}").integers(len(members)))
+            masks.append(Mask(members[index : index + 1], np.delete(members, index)))
+    return masks
+
+
+class NegativePool:
+    """Reuse the sorted original rows for consecutive parents of the same group."""
+
+    def __init__(self, sources, groups, store):
+        self.bins = {r["genome_id"]: store.indices(r["members"]) for r in sources}
+        self.groups = groups
+        self.last = object()
+
+    def unrelated(self, record):
+        group = None if record.get("unassigned") else self.groups[record["genome_id"]]
+        if self.last != group:
+            parts = [rows for gid, rows in self.bins.items() if self.groups[gid] != group]
+            self.rows = np.unique(np.concatenate(parts)) if parts else np.array([], int)
+            self.last = group
+        return self.rows
+
+
+def examples(context, sources, groups, evaluation=False, *, negative_sources=None):
     store = context.store
-    bins = {r["genome_id"]: store.indices(r["members"]) for r in sources}
+    # Expanded contig sources can supply positives, never additional negatives.
+    pool = NegativePool(sources if negative_sources is None else negative_sources, groups, store)
     seed = context.recipe["seed"]
     for record in sources:
         gid = record["genome_id"]
-        members = bins[gid]
-        negative_bins = [rows for other, rows in bins.items() if groups[other] != groups[gid]]
+        members = pool.bins[gid] if gid in pool.bins else store.indices(record["members"])
         cuts = getattr(context, "fragment_masks", {}).get(gid, ())
-        if (len(members) < 2 and not cuts) or not negative_bins:
+        if len(members) < 2 and not cuts:
             continue
-        negatives = np.unique(np.concatenate(negative_bins))
+        negatives = pool.unrelated(record)
+        if not len(negatives):
+            continue
         validation = context.recipe.get("validation", {})
         masker = (
             build("masker", validation["masker"])
             if evaluation and validation.get("masker")
             else context.components["masker"]
         )
-        generated = []
-        if len(members) >= 2:
-            masks = masker.generate(members, store.lengths, source_rng(seed, "mask:" + gid))
-            if "v07" in context.recipe:
-                masks = list(masks)
-                if not any(len(mask.core) == 1 and not mask.absent for mask in masks):
-                    index = int(source_rng(seed, f"single-core:{gid}").integers(len(members)))
-                    masks.append(Mask(members[index : index + 1], np.delete(members, index)))
-            generated = masks
+        generated = intact_masks(masker, gid, members, store.lengths, seed, "v07" in context.recipe)
         for number, mask in enumerate(chain(generated, cuts)):
             has_depth = mask.depth_available
             if (
@@ -118,7 +142,7 @@ def examples(context, sources, groups, evaluation=False):
             yield Example(episode, candidates, labels, len(truth), int(np.isin(truth, candidates).sum()))
 
 
-def example_artifact(context, sources, groups, evaluation=False):
+def example_artifact(context, sources, groups, evaluation=False, *, negative_sources=None):
     spec = context.recipe
     candidate_policy = (
         spec["validation"]["candidate_policy"]
@@ -170,6 +194,10 @@ def example_artifact(context, sources, groups, evaluation=False):
             if k.startswith(("sampling", "retrieval", "pipeline/examples"))
         },
     )
+    if negative_sources is not None:
+        identity["negative_sources"] = [
+            (r["genome_id"], groups[r["genome_id"]], r["members"]) for r in negative_sources
+        ]
     folder = context.output / "examples" / fingerprint(identity)
     marker, destination = folder / "complete.json", folder / "examples.jsonl"
     if marker.exists():
@@ -189,8 +217,9 @@ def example_artifact(context, sources, groups, evaluation=False):
     count = positives = episodes = cut_episodes = 0
     mass = Counter()
     sources_seen = set()
+    used = np.zeros(len(context.store.maps["ids"]), bool) if negative_sources is not None else None
     with temporary.open("w", encoding="utf-8") as stream:
-        for example in examples(context, sources, groups, evaluation):
+        for example in examples(context, sources, groups, evaluation, negative_sources=negative_sources):
             ep = example.episode
             labels = example.labels
             record = dict(
@@ -215,6 +244,8 @@ def example_artifact(context, sources, groups, evaluation=False):
             cut_episodes += int(not ep.depth_available)
             if len(labels):
                 sources_seen.add(ep.source)
+                if used is not None:
+                    used[example.candidates[example.candidates < len(used)]] = True
             if not evaluation and count > spec["training"]["max_training_rows"]:
                 raise ValueError("Training row budget exceeded; change sampling explicitly, not silently")
             if episodes % 100 == 0:
@@ -232,6 +263,7 @@ def example_artifact(context, sources, groups, evaluation=False):
         episodes=episodes,
         sources=len(sources_seen),
         source_mass=dict(mass),
+        **({"original_candidates": np.flatnonzero(used).tolist()} if used is not None else {}),
         **({"cut_training_episodes": cut_episodes} if "v07" in spec else {}),
     )
     save(marker, proof)

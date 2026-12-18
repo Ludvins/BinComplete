@@ -116,15 +116,30 @@ def fit(
             sources, groups = context.store.sources(include_single="v07" in spec)
             validation = []
             encoder = None
+            negative_sources = None
+            mode = spec.get("v07", {}).get("training_source")
             if "v07" in spec:
                 from .pipeline.fragments import fragment_encoder, split_sources
 
                 sources, validation = split_sources(sources, groups, spec["seed"])
-                all_sources = sources + validation
                 synthetic_cuts = spec["v07"].get("synthetic_cuts", True)
-                if synthetic_cuts and any(len(source["members"]) == 1 for source in all_sources):
+                if mode:
+                    from .pipeline.training import plan_training
+
+                    negative_sources = sources
+                    sources, groups, population, issues = plan_training(
+                        sources, validation, groups, context.store, spec
+                    )
+                    if issues:
+                        raise ValueError(". ".join(issues))
+                # The explicit switch affects fitting only. Keep the v0.7 holdout as declared.
+                all_sources = sources + validation
+                fragment_sources = sources if mode and not synthetic_cuts else all_sources
+                if (mode or synthetic_cuts) and any(len(r["members"]) == 1 for r in fragment_sources):
                     encoder = fragment_encoder(context)
-                if not synthetic_cuts or (method != "kmers" and encoder is None):
+                if mode in ("contigs", "both") and method != "kmers" and encoder is None:
+                    raise ValueError("Contig training requires a compatible local fragment encoder")
+                if not mode and (not synthetic_cuts or (method != "kmers" and encoder is None)):
                     if not any(len(source["members"]) >= 2 for source in all_sources):
                         if not synthetic_cuts:
                             raise ValueError(
@@ -155,18 +170,48 @@ def fit(
             )
             if not _new_or_same(root, identity):
                 return ModelArtifact(root)
-            if method != "cosine" and len({groups[r["genome_id"]] for r in sources}) < 2:
+            pool_sources = sources if negative_sources is None else negative_sources
+            if method != "cosine" and len({groups[r["genome_id"]] for r in pool_sources}) < 2:
                 raise ValueError("Training requires sources from at least two unrelated groups")
             fragments = None
             if "v07" in spec:
                 from .pipeline.fragments import prepare_fragments
 
-                fragments = prepare_fragments(context, sources + validation, encoder)
+                fragments = prepare_fragments(context, fragment_sources, encoder)
             scorer = context.components["scorer"]
             stats = {"rows": 0, "episodes": 0}
             if method != "cosine":
-                example_path, stats = example_artifact(context, sources, groups)
+                example_path, stats = example_artifact(
+                    context, sources, groups, negative_sources=negative_sources
+                )
+                if mode:
+                    if (
+                        population["training_rows"] != stats["rows"]
+                        or population["training_positives"] != stats["positives"]
+                        or population["training_episodes"] != stats["episodes"]
+                        or population["retained_cut_episodes"] != stats["cut_training_episodes"]
+                    ):
+                        raise ValueError("Training examples differ from the planned v0.7 population")
+                    sources = [r for r in sources if stats["source_mass"].get(r["genome_id"])]
+                    donors = sum(bool(r.get("unassigned")) for r in sources)
+                    intact = sum(len(r["members"]) > 1 for r in sources)
+                    stats.update(
+                        population=population,
+                        unassigned_training_parents=donors,
+                        intact_training_episodes=stats["episodes"] - stats["cut_training_episodes"],
+                        source_weights={
+                            "bins": intact,
+                            "assigned_contigs": len(sources) - donors - intact,
+                            "unassigned_contigs": donors,
+                        },
+                    )
                 scorer.fit(context, example_path, stats, root, sources, groups)
+                if mode:
+                    summary = root / "summary.json"
+                    save(
+                        summary,
+                        read(summary) | {"population": population, "source_weights": stats["source_weights"]},
+                    )
                 if fragments is not None:
                     from .pipeline.examples import examples
 
@@ -210,11 +255,28 @@ def fit(
                     (root / name).unlink(missing_ok=True)
             joblib.dump(scorer, root / "scorer.partial.joblib", compress=0)
             (root / "scorer.partial.joblib").replace(root / "scorer.joblib")
-            trained_rows = (
-                np.unique(np.concatenate([context.store.indices(r["members"]) for r in sources]))
-                if sources
-                else np.array([], int)
-            )
+            if mode:
+                # Count parent sequences even when both example rows are artificial.
+                # Include original candidates actually sampled as negatives.
+                trained_rows = np.union1d(
+                    np.asarray(stats.pop("original_candidates"), dtype=int),
+                    context.store.indices([name for r in sources for name in r["members"]]),
+                )
+                stats["negative_pool_groups"] = sorted({groups[r["genome_id"]] for r in pool_sources})
+                exposed = set(trained_rows)
+                stats["exposed_assigned_groups"] = sorted(
+                    {
+                        groups[r["genome_id"]]
+                        for r in pool_sources
+                        if any(context.store.lookup[name] in exposed for name in r["members"])
+                    }
+                )
+            else:
+                trained_rows = (
+                    np.unique(np.concatenate([context.store.indices(r["members"]) for r in pool_sources]))
+                    if pool_sources
+                    else np.array([], int)
+                )
             source_hashes = (
                 sorted(
                     {
@@ -243,7 +305,10 @@ def fit(
                 "training_groups_declared": context.store.manifest.get("groups_declared", False),
                 "learned": method != "cosine",
                 "optimizer_calls": 0 if method == "cosine" else None,
-                "labels": "original within-bin membership",
+                "labels": {
+                    "contigs": "nonoverlapping fragments of one parent contig",
+                    "both": "original within-bin membership and same-parent fragments",
+                }.get(mode, "original within-bin membership"),
                 "training_statistics": stats,
                 "scorer_sha256": sha(root / "scorer.joblib"),
             }
@@ -266,15 +331,23 @@ def _overlap(model: dict[str, Any], context: Context, recipients: list[str]) -> 
         )
         if count:
             shared[name] = count
+    exposed_groups = model.get("training_statistics", {}).get(
+        "exposed_assigned_groups", model["training_groups"]
+    )
     shared_groups = (
-        sorted(
-            set(model["training_groups"]) & {context.store.manifest["groups"][name] for name in recipients}
-        )
+        sorted(set(exposed_groups) & {context.store.manifest["groups"][name] for name in recipients})
         if model.get("training_groups_declared") and context.store.manifest.get("groups_declared")
         else []
     )
+    hashes = context.store.maps["sequence_hashes"]
+    donor_overlap = sum(
+        bytes(hashes[row]).decode("ascii") in train_hashes for row in context.store.maps["pool"]
+    )
     return {
-        "mode": "transductive" if shared or shared_groups else "no_exact_sequence_overlap_detected",
+        "mode": "transductive"
+        if shared or shared_groups or donor_overlap
+        else "no_exact_sequence_overlap_detected",
+        "overlapping_donors": donor_overlap,
         "recipient_overlap": shared,
         "overlapping_recipients": len(shared),
         "shared_declared_groups": shared_groups,

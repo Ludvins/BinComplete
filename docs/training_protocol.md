@@ -63,12 +63,12 @@ nominal counts do not guarantee that every source contributes identical examples
 
 ## v0.7 ensemble episodes
 
-The three ensemble classifiers use intact multi-contig masks. When those masks
+The original three ensemble classifiers use intact multi-contig masks. When those masks
 contain no intact one-contig core with a positive, an extra seeded mask keeps
 one original contig visible and hides the others. Intact episodes use measured
 depth.
 
-An eligible original single-contig bin contributes up to six synthetic
+Under the original v0.7 policy, an eligible single-contig bin contributes up to six synthetic
 episodes. At each of 5%, 10%, and 20% of the parent length, the generator tries
 one seeded terminal cut and one seeded interior cut. The cut is the positive.
 The largest contiguous eligible flank is the visible core. Any unused flank
@@ -84,6 +84,26 @@ Synthetic fragments stay within their source partition when there is a group
 holdout, stay out of the production donor pool, and share their parent's
 source-balanced weight. See [ensemble settings](v07_replay.md#settings) for
 encoder requirements or to disable synthetic cuts.
+
+With [explicit training sources](v07_replay.md#training-sources), the split
+still uses the original related-bin groups. After splitting, `contigs` and
+`both` create one source per eligible parent, including individual members
+of multi-contig bins. Each assigned parent inherits its bin's group. All cuts
+of one parent share one source weight. In `both`, each intact multi-contig
+bin also has its own source weight, so these two example types need not
+have equal total weight.
+In `contigs` every visible core has one fragment and every training episode
+has unavailable depth. The classifiers therefore see no variation in measured
+depth during fitting. The original feature definitions, including measured
+depth for intact validation and recruitment, stay in place.
+
+The negative population still consists of intact assigned contigs in other
+groups of the fitting partition. A short contig can supply a negative even
+when it cannot be a parent. Optional unassigned parents only supply same-parent
+examples. Their relatedness to assigned bins is unknown, so some negatives
+may belong to the same genome. Exact copies of assigned sequences are excluded
+from donor parents before cutting. The held-out bins retain their original masks
+and cut policy. The minimum parent length applies only to fitting.
 
 ## Source-balanced classifier weights
 
